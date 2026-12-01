@@ -25,13 +25,16 @@ def dump_postgres(
     conninfo: str,
     dest: Path,
     *,
+    schema: str | None = None,
     exclude_table_data: Sequence[str] = (),
 ) -> None:
     pg_dump = _require_tool("pg_dump")
     dest.parent.mkdir(parents=True, exist_ok=True)
     cmd = [pg_dump, "-Fc", "-f", str(dest), "--dbname", conninfo]
+    if schema is not None:
+        cmd.extend(["--schema", schema])
     for table in exclude_table_data:
-        cmd.extend(["--exclude-table-data", table])
+        cmd.extend(["--exclude-table-data", f"{schema}.{table}" if schema else table])
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -45,14 +48,18 @@ def dump_postgres(
         )
 
 
-def restore_postgres(conninfo: str, dump_file: Path) -> None:
+def restore_postgres(conninfo: str, dump_file: Path, *, schema: str | None = None) -> None:
     pg_restore = _require_tool("pg_restore")
+    scope = (
+        ["--schema", schema, "--strict-names", "--single-transaction"] if schema is not None else []
+    )
     proc = subprocess.run(
         [
             pg_restore,
             "--clean",
             "--if-exists",
             "--no-owner",
+            *scope,
             "--dbname",
             conninfo,
             str(dump_file),
@@ -62,7 +69,7 @@ def restore_postgres(conninfo: str, dump_file: Path) -> None:
         check=False,
     )
     # pg_restore may return 1 with warnings; treat only >=2 as hard fail.
-    if proc.returncode >= 2:
+    if proc.returncode >= 2 or (schema is not None and proc.returncode != 0):
         raise OctopError(
             ErrorCode.INTERNAL_ERROR,
             f"pg_restore failed: {proc.stderr.strip() or proc.stdout.strip()}",

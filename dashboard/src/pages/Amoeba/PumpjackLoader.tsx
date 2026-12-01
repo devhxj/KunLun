@@ -19,6 +19,7 @@ const WELL_X = PIVOT.x + HEAD_RADIUS;
 const CARRIER_REST = 104;
 const STUFFING_BOX_TOP = 134;
 const PERIOD_MS = 3000;
+const EMPTY_PERIOD_MS = 4800;
 const START_ANGLE = -Math.PI / 3;
 
 interface Pose {
@@ -61,7 +62,7 @@ const beamTransform = (angle: number) =>
 
 const REST = poseAt(START_ANGLE);
 
-export default function PumpjackLoader() {
+export default function PumpjackLoader({ empty = false }: { empty?: boolean }) {
   const { t } = useTranslation();
   const beamRef = useRef<SVGGElement>(null);
   const crankRef = useRef<SVGGElement>(null);
@@ -90,16 +91,25 @@ export default function PumpjackLoader() {
     };
     let frame = 0;
     const started = performance.now();
+    const period = empty ? EMPTY_PERIOD_MS : PERIOD_MS;
     const tick = (now: number) => {
-      apply(poseAt(START_ANGLE + ((now - started) / PERIOD_MS) * 2 * Math.PI));
-      frame = requestAnimationFrame(tick);
+      const turns = (now - started) / period;
+      apply(
+        poseAt(
+          START_ANGLE + (empty ? Math.min(turns, 1) : turns) * 2 * Math.PI,
+        ),
+      );
+      if (!empty || turns < 1) frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [empty]);
 
   return (
-    <div className={styles.loader} role="status">
+    <div
+      className={empty ? `${styles.loader} ${styles.empty}` : styles.loader}
+      role="status"
+    >
       <svg
         className={styles.art}
         viewBox="0 0 320 190"
@@ -238,7 +248,9 @@ export default function PumpjackLoader() {
         </g>
         <circle className={styles.hub} cx={PIVOT.x} cy={PIVOT.y} r="4" />
       </svg>
-      <span className={styles.caption}>{t("amoeba.workspace.loading")}</span>
+      <span className={styles.caption}>
+        {t(empty ? "amoeba.empty" : "amoeba.workspace.loading")}
+      </span>
     </div>
   );
 }

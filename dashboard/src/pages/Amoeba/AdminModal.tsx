@@ -1,5 +1,5 @@
 /**
- * Admin modal: MCP source config + manual sync + user↔department bindings.
+ * Admin modal: MCP source configuration and user↔department bindings.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -9,7 +9,6 @@ import {
   Drawer,
   Form,
   Input,
-  InputNumber,
   Select,
   Switch,
   Tree,
@@ -25,7 +24,6 @@ import { message } from "../../utils/antdMessage";
 interface Props {
   open: boolean;
   onClose: () => void;
-  onSynced: () => void;
 }
 
 interface UserOption {
@@ -35,16 +33,15 @@ interface UserOption {
 }
 
 interface BindingTreeNode {
-  department_id: string;
-  parent_id: string | null;
+  department_id: number;
+  parent_id: number | null;
   name: string;
 }
 
-export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
+export default function AmoebaAdminModal({ open, onClose }: Props) {
   const { t } = useTranslation();
   const [form] = Form.useForm();
   const [source, setSource] = useState<AmoebaSourceConfig | null>(null);
-  const [syncing, setSyncing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -52,7 +49,7 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
   const [users, setUsers] = useState<UserOption[]>([]);
   const [departments, setDepartments] = useState<BindingTreeNode[]>([]);
   const [bindingUser, setBindingUser] = useState<number | null>(null);
-  const [bindingDepts, setBindingDepts] = useState<string[]>([]);
+  const [bindingDepts, setBindingDepts] = useState<number[]>([]);
   const [bindingSaving, setBindingSaving] = useState(false);
 
   const loadSource = useCallback(async () => {
@@ -63,9 +60,6 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
         enabled: cfg.enabled,
         url: cfg.url,
         token: "",
-        sync_days: cfg.sync_days,
-        auto_sync: cfg.auto_sync,
-        sync_schedule: cfg.sync_schedule,
       });
     } catch (exc) {
       message.error(apiErrorMessage(exc, t("common.loading"), t));
@@ -111,9 +105,6 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
         enabled: values.enabled,
         url: values.url ?? "",
         token: values.token || undefined,
-        sync_days: values.sync_days,
-        auto_sync: values.auto_sync,
-        sync_schedule: values.sync_schedule,
       });
       setSource(cfg);
       message.success(t("common.saveSuccess"));
@@ -148,25 +139,6 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
       message.error(apiErrorMessage(exc, t("amoeba.admin.testFailed"), t));
     } finally {
       setTesting(false);
-    }
-  };
-
-  const runSync = async () => {
-    setSyncing(true);
-    try {
-      const result = await amoebaApi.sync();
-      message.success(
-        t("amoeba.admin.syncOk", {
-          units: result.units,
-          rows: result.snapshot_rows + result.budget_rows,
-          asof: result.asof,
-        }),
-      );
-      onSynced();
-    } catch (exc) {
-      message.error(apiErrorMessage(exc, t("amoeba.admin.syncFailed"), t));
-    } finally {
-      setSyncing(false);
     }
   };
 
@@ -224,19 +196,6 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
         >
           <Input.Password autoComplete="new-password" />
         </Form.Item>
-        <Form.Item name="sync_days" label={t("amoeba.admin.syncDays")}>
-          <InputNumber min={1} max={3650} style={{ width: "100%" }} />
-        </Form.Item>
-        <Form.Item
-          name="auto_sync"
-          label={t("amoeba.admin.autoSync")}
-          valuePropName="checked"
-        >
-          <Switch />
-        </Form.Item>
-        <Form.Item name="sync_schedule" label={t("amoeba.admin.syncSchedule")}>
-          <Input placeholder="0 3 * * *" />
-        </Form.Item>
         <div style={{ display: "flex", gap: 8 }}>
           <Button
             type="primary"
@@ -247,9 +206,6 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
           </Button>
           <Button loading={testing} onClick={() => void testSource()}>
             {t("amoeba.admin.test")}
-          </Button>
-          <Button loading={syncing} onClick={() => void runSync()}>
-            {t("amoeba.admin.syncNow")}
           </Button>
         </div>
       </Form>
@@ -283,7 +239,7 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
           checkedKeys={bindingDepts}
           onCheck={(keys) =>
             setBindingDepts(
-              Array.isArray(keys) ? keys.map(String) : bindingDepts,
+              Array.isArray(keys) ? keys.map(Number) : bindingDepts,
             )
           }
         />
@@ -306,13 +262,13 @@ export default function AmoebaAdminModal({ open, onClose, onSynced }: Props) {
 }
 
 function buildBindingTree(departments: BindingTreeNode[]): DataNode[] {
-  const byParent = new Map<string | null, BindingTreeNode[]>();
+  const byParent = new Map<number | null, BindingTreeNode[]>();
   for (const node of departments) {
     const list = byParent.get(node.parent_id) ?? [];
     list.push(node);
     byParent.set(node.parent_id, list);
   }
-  const convert = (parent: string | null): DataNode[] =>
+  const convert = (parent: number | null): DataNode[] =>
     (byParent.get(parent) ?? []).map((node) => ({
       key: node.department_id,
       title: node.name,

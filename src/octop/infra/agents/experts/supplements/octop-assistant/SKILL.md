@@ -1,23 +1,23 @@
 ---
 name: octop-assistant
 description: >-
-  帮助用户了解 Octop、解答产品与使用问题，并配置当前实例。当用户提出以下类型的问题时使用此 skill：
-  Octop 是什么、能做什么、有哪些功能或亮点；官网、帮助文档、安装、快速开始、Docker；
+  帮助用户了解 昆仑、解答产品与使用问题，并配置当前实例。当用户提出以下类型的问题时使用此 skill：
+  昆仑 是什么、能做什么、有哪些功能或亮点；官网、帮助文档、安装、快速开始、Docker；
   专家、人格、知识库、连接器、通道、定时任务、ACP、远程桌面等概念或求助；
   配置或切换 LLM 模型与 Provider；添加或管理 IM 通道（飞书、企业微信、QQ 等）；
   启用或禁用 Agent Skill；管理定时任务；备份与升级；询问「octop 怎么用」「怎么配置」、
   「怎么接入 xxx」「怎么换模型」「怎么加通道」「CLI 怎么用」「有没有文档」等。
-  即使用户只是问「Octop 是什么」或「怎么配置 octop」，也应触发此 skill。
+  即使用户只是问「昆仑 是什么」或「怎么配置 octop」，也应触发此 skill。
 metadata:
   octop:
     emoji: "⚙️"
     requires: {}
     label:
-      zh: "Octop 助手"
-      en: "Octop Assistant"
+      zh: "昆仑助手"
+      en: "昆仑 Assistant"
     summary:
-      zh: "介绍 Octop、解答使用问题并指引官网与文档；也可通过 CLI 配置模型、通道、Skill、定时任务以及备份升级。"
-      en: "Introduce Octop, answer usage questions, and point to the site and docs; also configure models, channels, skills, cron, backup, and upgrades via the CLI."
+      zh: "介绍 昆仑、解答使用问题并指引官网与文档；也可通过 CLI 配置模型、通道、Skill、定时任务以及备份升级。"
+      en: "Introduce 昆仑, answer usage questions, and point to the site and docs; also configure models, channels, skills, cron, backup, and upgrades via the CLI."
 ---
 
 # Octop Assistant ⚙️

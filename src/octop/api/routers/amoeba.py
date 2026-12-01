@@ -1,4 +1,4 @@
-"""Amoeba board API: board reads, AI summary, source config, sync and admin."""
+"""Three-level dashboard API: board reads, AI summary, source configuration and admin."""
 
 from __future__ import annotations
 
@@ -10,23 +10,19 @@ from fastapi import APIRouter, Depends, Form, Query, Request, Response, UploadFi
 from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server, require_admin, require_permission
+from octop.api.routers.departments import DepartmentId
 from octop.infra.amoeba import source as amoeba_source
-from octop.infra.amoeba import sync as amoeba_sync
 from octop.infra.amoeba.aggregate import (
     build_leaf_wall,
     build_metric_detail,
     build_overview,
     build_unit_comparison,
-    resolve_asof,
 )
 from octop.infra.amoeba.builtin_metrics import ensure_builtin_metrics
 from octop.infra.amoeba.formula import FormulaError, formula_dependencies
 from octop.infra.amoeba.insights import build_insights
-from octop.infra.amoeba.settings_store import (
-    DEFAULT_SYNC_DAYS,
-    DEFAULT_SYNC_SCHEDULE,
-    AmoebaSourceSettingsStore,
-)
+from octop.infra.amoeba.live import query_board_data
+from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
 from octop.infra.amoeba.shared_boards import (
     MAX_HTML_BYTES,
     BoardVisibility,
@@ -68,18 +64,18 @@ def _ensure_catalog(server: Any) -> None:
         ensure_builtin_metrics(repo)
 
 
-def _visible_ids(user: Any, repo: Any) -> list[str] | None:
+def _visible_ids(user: Any, repo: Any) -> list[int] | None:
     """Departments the user may see; None means unrestricted (admin)."""
     if user.is_admin:
         return None
     bound = repo.user_department_ids(int(user.id))
     if not bound:
         return []
-    ids: list[str] = repo.subtree_ids(bound)
+    ids: list[int] = repo.subtree_ids(bound)
     return ids
 
 
-def _scope_ids(*, user: Any, repo: Any, dept: str | None, departments: list[Any]) -> list[str]:
+def _scope_ids(*, user: Any, repo: Any, dept: int | None, departments: list[Any]) -> list[int]:
     """Resolve the board scope: a department subtree clamped to the user's visibility."""
     visible = _visible_ids(user, repo)
     if dept:
@@ -279,7 +275,7 @@ async def withdraw_shared_board(
     return Response(status_code=204)
 
 
-@router.get("/tree", summary="List departments visible to the board")
+@router.get("/tree", summary="List marked Jiaguan departments visible to the caller")
 async def get_tree(
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
@@ -287,19 +283,26 @@ async def get_tree(
 ) -> dict[str, Any]:
     repo = _repo(server)
     departments = await _run(_dept_repo(server).list_all)
-    visible = await _run(_visible_ids, user, repo)
-    allowed = (
-        departments
-        if visible is None
-        else [d for d in departments if d.department_id in set(visible)]
-    )
-    return {
-        "departments": [
-            {"department_id": d.department_id, "parent_id": d.parent_id, "name": d.name}
-            for d in allowed
-        ],
-        "restricted": visible is not None,
+    visible: list[int] | None = await _run(_visible_ids, user, repo)
+    allowed_ids = set(visible or [])
+    allowed = {
+        d.department_id: d for d in departments if visible is None or d.department_id in allowed_ids
     }
+    nodes = []
+    for department in allowed.values():
+        if not department.is_jiaguan:
+            continue
+        parent = allowed.get(department.parent_id)
+        while parent is not None and not parent.is_jiaguan:
+            parent = allowed.get(parent.parent_id)
+        nodes.append(
+            {
+                "department_id": department.department_id,
+                "parent_id": parent.department_id if parent is not None else None,
+                "name": department.name,
+            }
+        )
+    return {"departments": nodes, "restricted": visible is not None}
 
 
 @router.get(
@@ -308,7 +311,7 @@ async def get_tree(
     description="Rolled-up KPI cards for the visible department scope, with an optional core-metric comparison of reporting units.",
 )
 async def get_overview(
-    dept: str | None = Query(default=None, description="Department id to drill into"),
+    dept: DepartmentId | None = Query(default=None, description="Department id to drill into"),
     dim: Literal["d", "m", "y"] = Query(default="d"),
     include_comparison: bool = Query(default=False, description="Include core metrics by unit"),
     user: Any = Depends(current_user),
@@ -322,16 +325,16 @@ async def get_overview(
     if not scope:
         return {"asof": None, "dim": dim, "period_days": 0, "groups": [], "metrics": {}}
     metrics = await _run(repo.list_metrics)
-    asof = await _run(resolve_asof, repo)
+    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
     if asof is None:
         return {"asof": None, "dim": dim, "period_days": 0, "groups": [], "metrics": {}}
     overview = await _run(
-        build_overview, repo, department_ids=scope, metrics=metrics, asof=asof, dim=dim
+        build_overview, data, department_ids=scope, metrics=metrics, asof=asof, dim=dim
     )
     if include_comparison:
         overview["comparison"] = await _run(
             build_unit_comparison,
-            repo,
+            data,
             department_ids=scope,
             departments=departments,
             department_id=dept,
@@ -349,7 +352,7 @@ async def get_overview(
 )
 async def get_metric_detail(
     metric_key: str,
-    dept: str | None = Query(default=None),
+    dept: DepartmentId | None = Query(default=None),
     dim: Literal["d", "m", "y"] = Query(default="d"),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
@@ -361,12 +364,12 @@ async def get_metric_detail(
     if not scope:
         raise OctopError(ErrorCode.NOT_FOUND, "no data in scope")
     metrics = await _run(repo.list_metrics)
-    asof = await _run(resolve_asof, repo)
+    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
     if asof is None:
         raise OctopError(ErrorCode.NOT_FOUND, "no data in scope")
     detail = await _run(
         build_metric_detail,
-        repo,
+        data,
         department_ids=scope,
         departments=departments,
         metrics=metrics,
@@ -382,7 +385,7 @@ async def get_metric_detail(
 @router.get("/summary", summary="AI summary lines for the board (rule fallback)")
 async def get_summary(
     request: Request,
-    dept: str | None = Query(default=None),
+    dept: DepartmentId | None = Query(default=None),
     dim: Literal["d", "m", "y"] = Query(default="d"),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
@@ -394,14 +397,14 @@ async def get_summary(
     if not scope:
         return {"lead": "", "items": []}
     metrics = await _run(repo.list_metrics)
-    asof = await _run(resolve_asof, repo)
+    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
     if asof is None:
         return {"lead": "", "items": []}
     overview = await _run(
-        build_overview, repo, department_ids=scope, metrics=metrics, asof=asof, dim=dim
+        build_overview, data, department_ids=scope, metrics=metrics, asof=asof, dim=dim
     )
     names = {d.department_id: d.name for d in departments if d.department_id in set(scope)}
-    org_name = names.get(dept or "", next(iter(names), "") if names else "")
+    org_name = names.get(dept, "") if dept is not None else next(iter(names.values()), "")
     locale = resolve_request_locale(request)
     narrative = await build_insights(
         overview=overview,
@@ -419,7 +422,7 @@ async def get_summary(
 )
 async def get_leaves(
     metric: str = Query(default="oil"),
-    dept: str | None = Query(default=None),
+    dept: DepartmentId | None = Query(default=None),
     dim: Literal["d", "m", "y"] = Query(default="d"),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
@@ -434,12 +437,12 @@ async def get_leaves(
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
     if not scope:
         return {"rows": []}
-    asof = await _run(resolve_asof, repo)
+    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
     if asof is None:
         return {"rows": []}
     rows = await _run(
         build_leaf_wall,
-        repo,
+        data,
         department_ids=scope,
         departments=departments,
         metrics=metrics,
@@ -452,18 +455,7 @@ async def get_leaves(
     return {"rows": rows}
 
 
-@router.get("/status", summary="Board data freshness and source state")
-async def get_status(
-    _: Any = Depends(require_permission("amoeba")),
-    server: Any = Depends(get_server),
-) -> dict[str, Any]:
-    store = _store(server)
-    status = await _run(store.status)
-    settings = await _run(store.load)
-    return {**status, "source_configured": settings.configured}
-
-
-# ---- source config & sync (admin) ---------------------------------------
+# ---- source configuration (admin) ---------------------------------------
 
 
 class AmoebaSourceResponse(BaseModel):
@@ -471,22 +463,12 @@ class AmoebaSourceResponse(BaseModel):
     url: str
     token_set: bool
     configured: bool
-    sync_days: int
-    auto_sync: bool
-    sync_schedule: str
 
 
 class AmoebaSourceBody(BaseModel):
     enabled: bool = False
     url: str = Field(default="", description="MCP source base URL (streamable HTTP)")
     token: str | None = Field(default=None, description="Bearer token; omit to keep")
-    sync_days: int = Field(
-        default=DEFAULT_SYNC_DAYS, ge=1, le=3650, description="History window to pull"
-    )
-    auto_sync: bool = Field(default=True, description="Install the daily sync job")
-    sync_schedule: str = Field(
-        default=DEFAULT_SYNC_SCHEDULE, description="Cron expression, e.g. '0 3 * * *'"
-    )
 
 
 def _source_response(cfg: Any) -> AmoebaSourceResponse:
@@ -495,20 +477,17 @@ def _source_response(cfg: Any) -> AmoebaSourceResponse:
         url=cfg.url,
         token_set=cfg.token_set,
         configured=cfg.configured,
-        sync_days=cfg.sync_days,
-        auto_sync=cfg.auto_sync,
-        sync_schedule=cfg.sync_schedule,
     )
 
 
-@router.get("/source", summary="Get the amoeba MCP source config")
+@router.get("/source", summary="Get the three-level dashboard MCP source config")
 async def get_source(
     _: Any = Depends(require_admin()), server: Any = Depends(get_server)
 ) -> AmoebaSourceResponse:
     return _source_response(await _run(_store(server).load))
 
 
-@router.put("/source", summary="Update the amoeba MCP source config")
+@router.put("/source", summary="Update the three-level dashboard MCP source config")
 async def put_source(
     body: AmoebaSourceBody,
     _: Any = Depends(require_admin()),
@@ -519,9 +498,6 @@ async def put_source(
             enabled=body.enabled,
             url=body.url,
             token=body.token,
-            sync_days=body.sync_days,
-            auto_sync=body.auto_sync,
-            sync_schedule=body.sync_schedule,
         )
     )
     return _source_response(cfg)
@@ -547,19 +523,6 @@ async def test_source(
     if not url:
         raise OctopError(ErrorCode.SLASH_BAD_ARGS, "url is required")
     return await amoeba_source.probe_source(url, token)
-
-
-@router.post(
-    "/sync",
-    summary="Sync data from the MCP source now",
-    description="Pulls units (aligning the departments tree), snapshots and budgets; also refreshes builtin metrics.",
-)
-async def post_sync(
-    _: Any = Depends(require_admin()), server: Any = Depends(get_server)
-) -> dict[str, Any]:
-    services = server.services
-    await _run(_ensure_catalog, server)
-    return await amoeba_sync.run_sync(services=services, store=_store(server))
 
 
 # ---- metric catalog admin ------------------------------------------------
@@ -721,7 +684,7 @@ async def get_bindings(
 
 class AmoebaBindingsBody(BaseModel):
     user_id: int
-    department_ids: list[str] = Field(default_factory=list)
+    department_ids: list[DepartmentId] = Field(default_factory=list)
 
 
 @router.put("/bindings", summary="Replace a user's department bindings")

@@ -1,7 +1,7 @@
 """Entity and relation rows extracted from knowledge-base chunks.
 
 The graph is derived index data, stored next to the vector index: a
-``graph.sqlite`` sidecar per knowledge base, or ``public.knowledge_graph_*``
+``graph.sqlite`` sidecar per knowledge base, or ``knowledge_graph_*``
 tables when the control plane is PostgreSQL. Rows are kept per chunk and
 merged by normalized entity name when read, so replacing or deleting one
 document never leaves orphans behind.
@@ -480,15 +480,16 @@ class SqliteKnowledgeGraphStore(KnowledgeGraphStore):
 
 
 class PgKnowledgeGraphStore(KnowledgeGraphStore):
-    """``public.knowledge_graph_*`` tables shared by every knowledge base."""
+    """``knowledge_graph_*`` tables shared by every knowledge base."""
 
-    _entities = "public.knowledge_graph_entities"
-    _relations = "public.knowledge_graph_relations"
-    _documents = "public.knowledge_graph_documents"
     _mark = "%s"
 
     def __init__(self, kb_id: str, database: DatabaseConfig) -> None:
         super().__init__(kb_id)
+        schema = database.schema or "public"
+        self._entities = f'"{schema}".knowledge_graph_entities'
+        self._relations = f'"{schema}".knowledge_graph_relations'
+        self._documents = f'"{schema}".knowledge_graph_documents'
         self._conninfo = database.postgresql_conninfo()
         with self._session() as conn:
             self._prepare(conn)

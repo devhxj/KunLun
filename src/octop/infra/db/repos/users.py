@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import builtins
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, bool_int, insert_returning_id, map_rows, now_ts
+from octop.infra.db.repos.departments import insert_department_accounts
 
 
 def _parse_permissions(raw: object) -> builtins.list[str]:
@@ -122,10 +124,11 @@ class UserRepo:
         sso_subject: str | None = None,
         permissions: builtins.list[str] | None = None,
         role_name: str | None = None,
+        department_ids: Sequence[int] = (),
     ) -> int:
         perms_json = json.dumps(permissions or [], ensure_ascii=False)
         with self._db.transaction() as conn:
-            return insert_returning_id(
+            user_id = insert_returning_id(
                 conn,
                 "INSERT INTO users(username, password_hash, role, display_name, locale, "
                 "email, sso_provider_id, sso_subject, disabled, created_at, permissions, "
@@ -145,6 +148,9 @@ class UserRepo:
                     role_name,
                 ),
             )
+            if department_ids:
+                insert_department_accounts(conn, user_id, department_ids)
+        return user_id
 
     def get(self, user_id: int) -> UserRow | None:
         with self._db.connect() as conn:

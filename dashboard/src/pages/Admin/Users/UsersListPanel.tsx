@@ -28,11 +28,13 @@ import {
   Typography,
   Tooltip,
   Drawer,
+  Descriptions,
   Empty,
   Spin,
   Tag,
   Segmented,
   Select,
+  TreeSelect,
   Checkbox,
   InputNumber,
 } from "antd";
@@ -46,6 +48,7 @@ import {
   ChevronRight,
   CircleHelp,
   Coins,
+  Eye,
   IdCard,
   KeyRound,
   LayoutGrid,
@@ -70,7 +73,12 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import cx from "classnames";
 import { request } from "../../../api/request";
+import { amoebaApi } from "../../../api/modules/amoeba";
 import { authApi } from "../../../api/modules/auth";
+import {
+  departmentsApi,
+  type Department,
+} from "../../../api/modules/departments";
 import {
   userRolesApi,
   snapshotRoleLabel,
@@ -169,6 +177,50 @@ export interface PolicyFormValues {
 }
 
 const DEFAULT_EXPERT_TEMPLATE_ID = "general-assistant";
+const DEPARTMENT_TREE_MODE = { id: "department_id", pId: "parent_id" };
+const DEPARTMENT_TREE_FIELDS = { label: "name", value: "department_id" };
+
+function UserDepartmentsField({
+  departments,
+  disabled,
+}: {
+  departments: Department[] | "error" | null;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Form.Item
+      label={t("adminUsers.formDepartments")}
+      name="departments"
+      extra={
+        departments === "error"
+          ? t("adminUsers.departments.loadFailed")
+          : undefined
+      }
+    >
+      <TreeSelect
+        treeData={Array.isArray(departments) ? departments : []}
+        treeDataSimpleMode={DEPARTMENT_TREE_MODE}
+        fieldNames={DEPARTMENT_TREE_FIELDS}
+        treeNodeFilterProp="name"
+        treeCheckable
+        treeCheckStrictly
+        showCheckedStrategy={TreeSelect.SHOW_ALL}
+        showSearch
+        allowClear
+        maxTagCount={3}
+        loading={departments === null}
+        disabled={disabled || !Array.isArray(departments)}
+        placeholder={t("adminUsers.formDepartmentsPlaceholder")}
+        notFoundContent={
+          Array.isArray(departments) && departments.length === 0
+            ? t("adminUsers.departments.empty")
+            : undefined
+        }
+      />
+    </Form.Item>
+  );
+}
 
 interface ExpertTemplateOption {
   id: string;
@@ -286,6 +338,7 @@ interface CreateValues extends PolicyFormValues {
   username: string;
   display_name?: string;
   email?: string;
+  departments?: { value: number }[];
   directory?: boolean;
   password?: string;
   confirm?: string;
@@ -299,6 +352,7 @@ interface CreateValues extends PolicyFormValues {
 interface EditValues extends PolicyFormValues {
   display_name?: string;
   email?: string;
+  departments?: { value: number }[];
   role: string;
   permissions?: string[];
   role_name?: string | null;
@@ -535,7 +589,7 @@ function lockRemainingSeconds(row: UserRow, nowSec: number): number {
   return Math.max(0, row.login_locked_until - nowSec);
 }
 
-function formatUserTs(ts: number | undefined, timeZone: string): string {
+function formatUserTs(ts: number | null | undefined, timeZone: string): string {
   if (!ts) return "—";
   return formatServerDateTime(ts, timeZone);
 }
@@ -566,6 +620,7 @@ interface UserCardGridProps {
     row: UserRow,
     patch: Partial<Pick<UserRow, "role" | "disabled" | "permissions">>,
   ) => Promise<boolean>;
+  onView: (row: UserRow) => void;
   onEdit: (row: UserRow) => void;
   onShowAgents: (row: UserRow) => void;
   onResetPassword: (row: UserRow) => void;
@@ -1393,6 +1448,7 @@ function UserCardGrid({
   selectedIds,
   onToggleSelect,
   onTogglePatch,
+  onView,
   onEdit,
   onShowAgents,
   onResetPassword,
@@ -1552,6 +1608,7 @@ function UserCardGrid({
                 }
                 aria-label={t("common.enabled")}
               />
+              <ViewUserButton onClick={() => onView(row)} />
               <Tooltip title={t("common.edit")} mouseEnterDelay={0.5}>
                 <button
                   type="button"
@@ -1629,10 +1686,30 @@ function UserCardGrid({
   );
 }
 
-/**
- * Compact login-lock status indicator. Used by both the card view
- * (inline in a `userCard2Row`) and the table view (table cell).
- */
+function ViewUserButton({ onClick }: { onClick: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Tooltip title={t("common.view")}>
+      <button
+        type="button"
+        className={styles.userCardIconBtn}
+        onClick={onClick}
+        aria-label={t("common.view")}
+      >
+        <Eye size={15} />
+      </button>
+    </Tooltip>
+  );
+}
+
+function userLoginMethods(row: UserRow, t: TFunction): string[] {
+  const methods: string[] = [];
+  if (row.directory) methods.push(t("adminUsers.directoryBadge"));
+  else if (row.sso_linked) methods.push(t("adminUsers.ssoBadge"));
+  if (row.has_password) methods.push(t("adminUsers.passwordBadge"));
+  return methods;
+}
+
 function UserLoginLock({
   row,
   nowSec,
@@ -1643,22 +1720,14 @@ function UserLoginLock({
   onUnlock: () => void;
 }) {
   const { t } = useTranslation();
-  const failedCount = row.login_failed_count ?? 0;
-  if (!row.login_locked) {
-    if (failedCount > 0) {
-      return (
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {t("adminUsers.loginFailedCount", { count: failedCount })}
-        </Text>
-      );
-    }
+  const remaining = lockRemainingSeconds(row, nowSec);
+  if (remaining === 0) {
     return (
       <Text type="secondary" style={{ fontSize: 12 }}>
-        {t("adminUsers.loginLockNone")}
+        {t("adminUsers.detail.unlocked")}
       </Text>
     );
   }
-  const remaining = lockRemainingSeconds(row, nowSec);
   const minutes = Math.max(1, Math.ceil(remaining / 60));
   return (
     <span
@@ -1667,7 +1736,6 @@ function UserLoginLock({
         alignItems: "center",
         gap: 6,
         flexWrap: "wrap",
-        justifyContent: "flex-end",
       }}
     >
       <Tag
@@ -1688,16 +1756,204 @@ function UserLoginLock({
   );
 }
 
+function UserDetails({
+  row,
+  userRoles,
+  permLabelByKey,
+  showDepartments,
+  agentCount,
+  nowSec,
+  onUnlock,
+}: {
+  row: UserRow;
+  userRoles: UserRole[];
+  permLabelByKey: Map<string, string>;
+  showDepartments: boolean;
+  agentCount: number | null;
+  nowSec: number;
+  onUnlock: () => void;
+}) {
+  const { t } = useTranslation();
+  const timeZone = useServerTimezone();
+  const [memberships, setMemberships] = useState<string[] | "error" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!showDepartments) return;
+    let cancelled = false;
+    void Promise.all([
+      departmentsApi.list(),
+      amoebaApi.getBindings(row.id),
+    ]).then(
+      ([departments, bindings]) => {
+        if (cancelled) return;
+        const names = new Map(
+          departments.map((d) => [d.department_id, d.name]),
+        );
+        setMemberships(
+          bindings.department_ids.map((id) => names.get(id) ?? `#${id}`),
+        );
+      },
+      () => {
+        if (!cancelled) setMemberships("error");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [row.id, showDepartments]);
+
+  const lockActive = lockRemainingSeconds(row, nowSec) > 0;
+  const unlimited = t("adminUsers.detail.unrestricted");
+  const descriptionStyles = {
+    label: { width: 132, flexShrink: 0 },
+    content: { minWidth: 0, overflowWrap: "anywhere" as const },
+  };
+
+  return (
+    <Space direction="vertical" size="large" style={{ width: "100%" }}>
+      <Descriptions
+        title={t("adminUsers.createSectionAccount")}
+        column={1}
+        colon={false}
+        styles={descriptionStyles}
+      >
+        <Descriptions.Item label={t("adminUsers.colId")}>
+          {row.id}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colUsername")}>
+          {row.username}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colDisplayName")}>
+          {row.display_name?.trim() || "—"}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colEmail")}>
+          {row.email?.trim() || "—"}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.detail.status")}>
+          <Tag color={row.disabled ? undefined : "success"}>
+            {t(
+              row.disabled
+                ? "adminUsers.statusDisabled"
+                : "adminUsers.statusEnabled",
+            )}
+          </Tag>
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colCreatedAt")}>
+          {formatUserTs(row.created_at, timeZone)}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colAgents")}>
+          {agentCount ?? <Spin size="small" />}
+        </Descriptions.Item>
+        {showDepartments && (
+          <Descriptions.Item label={t("adminUsers.detail.departments")}>
+            {memberships === null ? (
+              <Spin size="small" />
+            ) : memberships === "error" ? (
+              <Text type="danger">
+                {t("adminUsers.departments.loadFailed")}
+              </Text>
+            ) : (
+              memberships.join(" · ") || "—"
+            )}
+          </Descriptions.Item>
+        )}
+      </Descriptions>
+      <Descriptions
+        title={t("adminUsers.detail.login")}
+        column={1}
+        colon={false}
+        styles={descriptionStyles}
+      >
+        <Descriptions.Item label={t("adminUsers.colAuth")}>
+          {userLoginMethods(row, t).join(" · ") || "—"}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.mfaBadge")}>
+          {t(
+            row.mfa_active
+              ? "common.enabled"
+              : "adminUsers.detail.notConfigured",
+          )}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colLastLogin")}>
+          {row.last_login_at
+            ? formatUserTs(row.last_login_at, timeZone)
+            : t("adminUsers.lastLoginNever")}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colLoginLock")}>
+          <UserLoginLock row={row} nowSec={nowSec} onUnlock={onUnlock} />
+        </Descriptions.Item>
+        {lockActive && (
+          <Descriptions.Item label={t("adminUsers.detail.loginLockedUntil")}>
+            {formatUserTs(row.login_locked_until, timeZone)}
+          </Descriptions.Item>
+        )}
+        <Descriptions.Item label={t("adminUsers.detail.loginFailures")}>
+          {row.login_failed_count ?? 0}
+        </Descriptions.Item>
+      </Descriptions>
+      <Descriptions
+        title={t("adminUsers.createSectionAccess")}
+        column={1}
+        colon={false}
+        styles={descriptionStyles}
+      >
+        <Descriptions.Item label={t("adminUsers.colRole")}>
+          {t(
+            row.role === "admin"
+              ? "adminUsers.roleAdmin"
+              : "adminUsers.roleUser",
+          )}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colRoleName")}>
+          <RoleNameMark row={row} roles={userRoles} />
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.colPermissions")}>
+          {row.role === "admin"
+            ? t("adminUsers.permAll")
+            : (row.permissions ?? [])
+                .map((key) => permLabelByKey.get(key) ?? key)
+                .join(" · ") || "—"}
+        </Descriptions.Item>
+      </Descriptions>
+      <Descriptions
+        title={t("adminUsers.createSectionPolicy")}
+        column={1}
+        colon={false}
+        styles={descriptionStyles}
+      >
+        <Descriptions.Item label={t("adminUsers.policyWorkspaceRoot")}>
+          {row.workspace_root_dir || unlimited}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.policyTokenQuota")}>
+          {row.token_quota?.toLocaleString() ?? unlimited}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.policyMaxAgents")}>
+          {row.max_agents ?? unlimited}
+        </Descriptions.Item>
+        <Descriptions.Item label={t("adminUsers.policyAllowedBackendTypes")}>
+          {row.allowed_backend_types
+            ?.map((type) => backendPolicyTypeLabel(type, t))
+            .join(" · ") || unlimited}
+        </Descriptions.Item>
+      </Descriptions>
+    </Space>
+  );
+}
+
 export default function UsersListPanel() {
   const { t, i18n } = useTranslation();
   const setCurrentUser = useSetCurrentUser();
-  const timeZone = useServerTimezone();
   const isMobile = useIsMobile();
   const [agents, setAgents] = useState<OctopAgent[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(true);
   const [rows, setRows] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
+  const [departments, setDepartments] = useState<Department[] | "error" | null>(
+    null,
+  );
   const [expertTemplates, setExpertTemplates] = useState<
     ExpertTemplateOption[]
   >([]);
@@ -1709,12 +1965,16 @@ export default function UsersListPanel() {
   const directoryAccount = Form.useWatch("directory", form) === true;
   const [editTarget, setEditTarget] = useState<UserRow | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editDepartmentIds, setEditDepartmentIds] = useState<
+    number[] | "error" | null
+  >(null);
   const [editForm] = Form.useForm<EditValues>();
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [resetForm] = Form.useForm<ResetValues>();
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [actorIsAdmin, setActorIsAdmin] = useState(true);
+  const [viewUserId, setViewUserId] = useState<number | null>(null);
   const [agentDrawerUser, setAgentDrawerUser] = useState<UserRow | null>(null);
   const [editAgent, setEditAgent] = useState<OctopAgent | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1729,6 +1989,8 @@ export default function UsersListPanel() {
   const [userRoles, setUserRoles] = useState<UserRole[]>([]);
   const [fsTreeRoots, setFsTreeRoots] = useState<string[]>([HOST_FS_ROOT]);
   const [workspaceRootAllowed, setWorkspaceRootAllowed] = useState(true);
+  const showDepartmentPicker = actorIsAdmin && currentUserId !== null;
+  const editUserId = editTarget?.id;
 
   const permLabelByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -1776,6 +2038,7 @@ export default function UsersListPanel() {
     [rows],
   );
   const nowSec = useNowSeconds(hasLockedUser);
+  const viewUser = rows.find((row) => row.id === viewUserId);
 
   const agentsByUserId = useMemo(() => {
     const map = new Map<number, OctopAgent[]>();
@@ -2091,6 +2354,44 @@ export default function UsersListPanel() {
   }, [refreshAll]);
 
   useEffect(() => {
+    if (!showDepartmentPicker || (!createOpen && editUserId === undefined))
+      return;
+    let cancelled = false;
+    void departmentsApi.list().then(
+      (rows) => {
+        if (!cancelled) setDepartments(rows);
+      },
+      () => {
+        if (!cancelled) setDepartments("error");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [createOpen, editUserId, showDepartmentPicker]);
+
+  useEffect(() => {
+    if (!showDepartmentPicker || editUserId === undefined) return;
+    let cancelled = false;
+    void amoebaApi.getBindings(editUserId).then(
+      ({ department_ids }) => {
+        if (cancelled) return;
+        editForm.setFieldValue(
+          "departments",
+          department_ids.map((value) => ({ value })),
+        );
+        setEditDepartmentIds(department_ids);
+      },
+      () => {
+        if (!cancelled) setEditDepartmentIds("error");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [editForm, editUserId, showDepartmentPicker]);
+
+  useEffect(() => {
     if (!createOpen) return;
     let cancelled = false;
     const lang = i18n.language.startsWith("zh") ? "zh" : "en";
@@ -2142,6 +2443,7 @@ export default function UsersListPanel() {
           username: values.username,
           display_name: values.display_name?.trim() || null,
           email: values.email?.trim() || null,
+          department_ids: values.departments?.map(({ value }) => value),
           ...(values.directory
             ? { directory: true }
             : { password: values.password }),
@@ -2201,6 +2503,7 @@ export default function UsersListPanel() {
       username: undefined,
       display_name: undefined,
       email: undefined,
+      departments: [],
       directory: false,
       password: undefined,
       confirm: undefined,
@@ -2218,10 +2521,13 @@ export default function UsersListPanel() {
     });
     setPendingUserAvatar(null);
     setPendingUserIcon(null);
+    setDepartments(null);
     setCreateOpen(true);
   };
 
   const openEdit = (row: UserRow) => {
+    setDepartments(null);
+    setEditDepartmentIds(null);
     setEditTarget(row);
     const matched =
       userRoles.find((role) => role.user_role_id === row.role) ??
@@ -2231,6 +2537,7 @@ export default function UsersListPanel() {
     editForm.setFieldsValue({
       display_name: row.display_name ?? "",
       email: row.email ?? "",
+      departments: undefined,
       role: matched?.user_role_id ?? row.role,
       permissions: [...(row.permissions ?? [])],
       role_name: row.role_name ?? matched?.user_role_name ?? undefined,
@@ -2276,8 +2583,14 @@ export default function UsersListPanel() {
     }
   };
 
+  const closeEdit = () => {
+    if (editSubmitting) return;
+    setEditTarget(null);
+    editForm.resetFields();
+  };
+
   const onEditSubmit = async (values: EditValues) => {
-    if (!editTarget) return;
+    if (!editTarget || editSubmitting) return;
     setEditSubmitting(true);
     try {
       await request(`/users/${editTarget.id}`, {
@@ -2291,6 +2604,26 @@ export default function UsersListPanel() {
           ...policyPayload(values, { workspaceRootAllowed }),
         }),
       });
+      if (
+        showDepartmentPicker &&
+        Array.isArray(departments) &&
+        Array.isArray(editDepartmentIds)
+      ) {
+        const nextIds = (values.departments ?? []).map(({ value }) => value);
+        const original = new Set(editDepartmentIds);
+        if (
+          nextIds.length !== original.size ||
+          nextIds.some((id) => !original.has(id))
+        ) {
+          try {
+            await amoebaApi.saveBindings(editTarget.id, nextIds);
+          } catch {
+            message.error(t("adminUsers.departments.updateFailed"));
+            void refreshUsers();
+            return;
+          }
+        }
+      }
       setEditTarget(null);
       editForm.resetFields();
       void refreshUsers();
@@ -2500,6 +2833,7 @@ export default function UsersListPanel() {
           selectedIds={selectedIds}
           onToggleSelect={toggleSelectOne}
           onTogglePatch={togglePatch}
+          onView={(row) => setViewUserId(row.id)}
           onEdit={openEdit}
           onShowAgents={setAgentDrawerUser}
           onResetPassword={(row) => {
@@ -2521,7 +2855,7 @@ export default function UsersListPanel() {
           loading={loading}
           dataSource={filteredRows}
           pagination={false}
-          scroll={{ x: 1540 }}
+          scroll={{ x: 1000 }}
           rowSelection={{
             selectedRowKeys: selectedIds,
             onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
@@ -2535,6 +2869,7 @@ export default function UsersListPanel() {
           }
           columns={[
             {
+              key: "username",
               title: t("adminUsers.colUsername"),
               width: 240,
               fixed: isMobile ? undefined : "left",
@@ -2566,28 +2901,12 @@ export default function UsersListPanel() {
               },
             },
             {
-              title: t("adminUsers.colEmail"),
-              width: 180,
-              ellipsis: true,
-              render: (_, row) => (
-                <span className={styles.userCellMuted}>
-                  {row.email?.trim() || "—"}
-                </span>
-              ),
-            },
-            {
+              key: "auth",
               title: t("adminUsers.colAuth"),
               width: 120,
               render: (_, row) => {
-                const parts = [
-                  row.directory
-                    ? t("adminUsers.directoryBadge")
-                    : row.sso_linked
-                    ? t("adminUsers.ssoBadge")
-                    : null,
-                  row.has_password ? t("adminUsers.passwordBadge") : null,
-                  row.mfa_active ? t("adminUsers.mfaBadge") : null,
-                ].filter(Boolean);
+                const parts = userLoginMethods(row, t);
+                if (row.mfa_active) parts.push(t("adminUsers.mfaBadge"));
                 return (
                   <span className={styles.userCellMuted}>
                     {parts.length ? parts.join(" · ") : "—"}
@@ -2596,6 +2915,7 @@ export default function UsersListPanel() {
               },
             },
             {
+              key: "agents",
               title: t("adminUsers.colAgents"),
               width: 80,
               render: (_, row) => {
@@ -2613,8 +2933,9 @@ export default function UsersListPanel() {
               },
             },
             {
+              key: "role",
               title: t("adminUsers.colRoleName"),
-              width: 220,
+              width: 180,
               render: (_, row) => (
                 <RoleNameMark
                   row={row}
@@ -2624,6 +2945,7 @@ export default function UsersListPanel() {
               ),
             },
             {
+              key: "permissions",
               title: t("adminUsers.colPermissions"),
               width: 120,
               render: (_, row) => (
@@ -2631,6 +2953,7 @@ export default function UsersListPanel() {
               ),
             },
             {
+              key: "enabled",
               title: t("common.enabled"),
               width: 72,
               render: (_, row) => (
@@ -2644,44 +2967,13 @@ export default function UsersListPanel() {
               ),
             },
             {
-              title: t("adminUsers.colCreatedAt"),
-              dataIndex: "created_at",
-              width: 156,
-              render: (ts: number | undefined) => (
-                <span className={styles.userCellMuted}>
-                  {formatUserTs(ts, timeZone)}
-                </span>
-              ),
-            },
-            {
-              title: t("adminUsers.colLastLogin"),
-              dataIndex: "last_login_at",
-              width: 168,
-              render: (ts: number | null | undefined) => (
-                <Tooltip title={ts ? formatUserTs(ts, timeZone) : undefined}>
-                  <span className={styles.userCellMuted}>
-                    {ts ? formatRelativeLogin(ts, timeZone, t) : "—"}
-                  </span>
-                </Tooltip>
-              ),
-            },
-            {
-              title: t("adminUsers.colLoginLock"),
-              width: 180,
-              render: (_, row) => (
-                <UserLoginLock
-                  row={row}
-                  nowSec={nowSec}
-                  onUnlock={() => void onUnlockLogin(row)}
-                />
-              ),
-            },
-            {
+              key: "actions",
               title: t("adminUsers.colActions"),
-              width: 120,
+              width: 164,
               fixed: isMobile ? undefined : "right",
               render: (_, row) => (
                 <Space size={4}>
+                  <ViewUserButton onClick={() => setViewUserId(row.id)} />
                   <Tooltip title={t("common.edit")}>
                     <button
                       type="button"
@@ -2754,6 +3046,31 @@ export default function UsersListPanel() {
           ]}
         />
       )}
+
+      <Drawer
+        title={t("adminUsers.detail.title", { username: viewUser?.username })}
+        open={Boolean(viewUser)}
+        onClose={() => setViewUserId(null)}
+        width={isMobile ? "100%" : 560}
+        destroyOnHidden
+      >
+        {viewUser && (
+          <UserDetails
+            key={viewUser.id}
+            row={viewUser}
+            userRoles={userRoles}
+            permLabelByKey={permLabelByKey}
+            showDepartments={actorIsAdmin && currentUserId !== null}
+            agentCount={
+              agentsLoading
+                ? null
+                : agentsByUserId.get(viewUser.id)?.length ?? 0
+            }
+            nowSec={nowSec}
+            onUnlock={() => void onUnlockLogin(viewUser)}
+          />
+        )}
+      </Drawer>
 
       <Drawer
         title={
@@ -2913,6 +3230,9 @@ export default function UsersListPanel() {
                 autoComplete="email"
               />
             </Form.Item>
+            {showDepartmentPicker && (
+              <UserDepartmentsField departments={departments} />
+            )}
             <Form.Item
               name="directory"
               label={t("adminUsers.formDirectory")}
@@ -3055,10 +3375,7 @@ export default function UsersListPanel() {
         }
         placement="right"
         open={editTarget !== null}
-        onClose={() => {
-          setEditTarget(null);
-          editForm.resetFields();
-        }}
+        onClose={closeEdit}
         width={Math.min(
           520,
           typeof window !== "undefined" ? window.innerWidth - 24 : 520,
@@ -3068,12 +3385,7 @@ export default function UsersListPanel() {
         styles={{ body: { paddingTop: 12, paddingBottom: 24 } }}
         footer={
           <div className={styles.createUserFooter}>
-            <Button
-              onClick={() => {
-                setEditTarget(null);
-                editForm.resetFields();
-              }}
-            >
+            <Button onClick={closeEdit} disabled={editSubmitting}>
               {t("common.cancel")}
             </Button>
             <Button
@@ -3180,6 +3492,16 @@ export default function UsersListPanel() {
                 autoComplete="email"
               />
             </Form.Item>
+            {showDepartmentPicker && (
+              <UserDepartmentsField
+                departments={
+                  editDepartmentIds === null || editDepartmentIds === "error"
+                    ? editDepartmentIds
+                    : departments
+                }
+                disabled={editSubmitting}
+              />
+            )}
           </div>
 
           <div className={styles.createSection}>

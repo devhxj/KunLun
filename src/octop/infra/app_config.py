@@ -43,6 +43,7 @@ _ENV_OVERRIDE_KEYS = (
     "OCTOP_DATABASE_HOST",
     "OCTOP_DATABASE_PORT",
     "OCTOP_DATABASE_NAME",
+    "OCTOP_DATABASE_SCHEMA",
     "OCTOP_DATABASE_USER",
     "OCTOP_DATABASE_PASSWORD",
 )
@@ -293,6 +294,7 @@ def _display_config(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
                 db_in.get("database", base.database.database) or base.database.database
             ),
             "user": str(db_in.get("user", base.database.user) or base.database.user),
+            "schema": db_in.get("schema"),
             "password": None,
             "url": url_text,
         },
@@ -374,6 +376,12 @@ def _merge_database(existing: object, incoming: dict[str, Any]) -> dict[str, Any
     url_raw = incoming.get("url")
     url = str(url_raw).strip() if isinstance(url_raw, str) else ""
     section["driver"] = "postgresql"
+    if incoming.get("schema") is not None:
+        schema = str(incoming["schema"]).strip()
+        if schema:
+            section["schema"] = schema
+        else:
+            section.pop("schema", None)
     if url:
         parsed = _parse_database_url(url)
         section["host"] = parsed["host"]

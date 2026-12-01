@@ -1,6 +1,6 @@
 """Runtime PostgreSQL tables for skill-package and knowledge bytes.
 
-Control-plane metadata already lives in ``public`` (``knowledge_bases``,
+Control-plane metadata lives in the configured schema (``knowledge_bases``,
 ``knowledge_documents``, ``skill_packages``). These tables use that same
 schema and are created on first open, not by numbered migrations.
 ``CREATE EXTENSION vector`` stays an operator step (ADR 002).
@@ -41,7 +41,8 @@ def open_postgres_files(
     table: str,
 ) -> PostgresBackend:
     """Return a file backend bound to ``schema.table`` on ``database``."""
-    adopt_legacy_content_tables(database)
+    if schema == "public":
+        adopt_legacy_content_tables(database)
     kwargs: dict[str, Any] = {
         "schema": schema,
         "table": table,
@@ -62,7 +63,7 @@ def open_postgres_files(
 
 def adopt_legacy_content_tables(database: DatabaseConfig) -> None:
     """Move pre-unification content tables into ``public`` when they exist."""
-    if not database.is_postgresql:
+    if not database.is_postgresql or database.schema not in (None, "public"):
         return
     import psycopg
 

@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Empty, Input, Segmented, Table, Tree } from "antd";
+import {
+  Alert,
+  Button,
+  Empty,
+  Input,
+  Modal,
+  Segmented,
+  Table,
+  Tree,
+} from "antd";
 import type { DataNode } from "antd/es/tree";
 import { Area, AreaChart, ResponsiveContainer, YAxis } from "recharts";
 import {
   ChevronRight,
   FolderUp,
-  GitBranch,
   MapPin,
+  Network,
   RefreshCw,
-  Settings2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -24,9 +32,7 @@ import {
   type AmoebaOverview,
   type AmoebaSharedBoard,
 } from "../../api/modules/amoeba";
-import { useUserRole } from "../../hooks/useUserRole";
 import MetricDrawer from "./MetricDrawer";
-import AdminModal from "./AdminModal";
 import PumpjackLoader from "./PumpjackLoader";
 import SharedBoards from "./SharedBoards";
 import {
@@ -67,7 +73,7 @@ const DISCOUNT_ROLLUPS = ["dis_gas", "dis_die", "dis_non"];
 
 interface TreeEntry extends AmoebaDepartmentNode {
   title: string;
-  key: string;
+  key: number;
   children: TreeEntry[];
 }
 
@@ -75,14 +81,14 @@ function buildTree(
   departments: AmoebaDepartmentNode[],
   filter: string,
 ): { tree: TreeEntry[]; rootKeys: React.Key[] } {
-  const byParent = new Map<string | null, AmoebaDepartmentNode[]>();
+  const byParent = new Map<number | null, AmoebaDepartmentNode[]>();
   for (const node of departments) {
     const list = byParent.get(node.parent_id) ?? [];
     list.push(node);
     byParent.set(node.parent_id, list);
   }
   const wanted = filter.trim().toLowerCase();
-  const keep = new Set<string>();
+  const keep = new Set<number>();
   if (wanted) {
     for (const node of departments) {
       if (node.name.toLowerCase().includes(wanted)) {
@@ -97,7 +103,7 @@ function buildTree(
       }
     }
   }
-  const convert = (parent: string | null): TreeEntry[] =>
+  const convert = (parent: number | null): TreeEntry[] =>
     (byParent.get(parent) ?? [])
       .filter((node) => !wanted || keep.has(node.department_id))
       .map((node) => ({
@@ -534,7 +540,7 @@ function UnitComparison({
   overview: AmoebaOverview;
   locale: string;
   no?: string;
-  onDrill: (departmentId: string) => void;
+  onDrill: (departmentId: number, name: string) => void;
 }) {
   const { t } = useTranslation();
   const nameOf = useLocaleName();
@@ -581,7 +587,7 @@ function UnitComparison({
                     <button
                       type="button"
                       className={styles.comparisonUnit}
-                      onClick={() => onDrill(row.department_id)}
+                      onClick={() => onDrill(row.department_id, row.name)}
                     >
                       {row.name}
                     </button>
@@ -777,20 +783,18 @@ function SummarySection({
 export default function AmoebaPage() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language ?? "en";
-  const role = useUserRole();
-  const isAdmin = role === "admin";
   const nameOf = useLocaleName();
   const noteOf = useLocaleNote();
 
   const [tree, setTree] = useState<AmoebaDepartmentNode[]>([]);
   const [restricted, setRestricted] = useState(false);
-  const [dept, setDept] = useState<string | null>(null);
+  const [dept, setDept] = useState<number | null>(null);
+  const [drilldownName, setDrilldownName] = useState<string | null>(null);
   const [treeFilter, setTreeFilter] = useState("");
   const [dim, setDim] = useState<AmoebaDim>("d");
-  const [showTree, setShowTree] = useState(false);
+  const [organizationOpen, setOrganizationOpen] = useState(false);
   const [activeSection, setActiveSection] = useState("core");
   const [overview, setOverview] = useState<AmoebaOverview | null>(null);
-  const [sourceName, setSourceName] = useState("");
   const [narrative, setNarrative] = useState<AmoebaNarrative>({
     lead: "",
     items: [],
@@ -805,7 +809,6 @@ export default function AmoebaPage() {
   const boardRequest = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [drawerKey, setDrawerKey] = useState<string | null>(null);
-  const [adminOpen, setAdminOpen] = useState(false);
   const [treeExpanded, setTreeExpanded] = useState<React.Key[] | null>(null);
 
   const loadTree = useCallback(async () => {
@@ -824,7 +827,6 @@ export default function AmoebaPage() {
     setError(null);
     setNarrative({ lead: "", items: [] });
     const summary = amoebaApi.summary({ dept, dim }).catch(() => null);
-    const status = amoebaApi.status().catch(() => null);
     try {
       const data = await amoebaApi.overview({
         dept,
@@ -836,10 +838,6 @@ export default function AmoebaPage() {
         void summary.then((result) => {
           if (result && boardRequest.current === requestId)
             setNarrative(result);
-        });
-        void status.then((result) => {
-          if (result && boardRequest.current === requestId)
-            setSourceName(result.source_name ?? "");
         });
       }
     } catch (exc) {
@@ -886,8 +884,10 @@ export default function AmoebaPage() {
 
   const deptName = useMemo(
     () =>
-      tree.find((d) => d.department_id === dept)?.name ?? t("amoeba.tree.all"),
-    [tree, dept, t],
+      tree.find((d) => d.department_id === dept)?.name ??
+      drilldownName ??
+      t("amoeba.tree.all"),
+    [tree, dept, drilldownName, t],
   );
 
   const coreCards = (
@@ -900,8 +900,8 @@ export default function AmoebaPage() {
     metric_keys.some((key) => overview?.metrics[key]),
   );
   const firstLoad = loading && !overview;
-  // Always shown once loaded, with an upload entry point when nothing is shared.
-  const showStaticBoards = !firstLoad && staticBoards !== null;
+  const hasData = Boolean(overview?.asof);
+  const showStaticBoards = hasData && staticBoards !== null;
   const navigation = [
     ...groups.map(({ category }) => category),
     ...(coreCards.length ? ["trend"] : []),
@@ -915,11 +915,27 @@ export default function AmoebaPage() {
     return index < 0 ? undefined : String(index + 1).padStart(2, "0");
   };
   const sectionLabel = useSectionLabel();
-  const hasData = Boolean(overview?.asof);
 
-  function selectDepartment(departmentId: string | null) {
+  function openOrganizationPicker() {
+    if (dept !== null) {
+      const parents = new Map(
+        tree.map((node) => [node.department_id, node.parent_id]),
+      );
+      const expanded = new Set(treeExpanded ?? rootKeys);
+      for (let parent = parents.get(dept); parent != null; ) {
+        expanded.add(parent);
+        parent = parents.get(parent);
+      }
+      setTreeExpanded([...expanded]);
+    }
+    setTreeFilter("");
+    setOrganizationOpen(true);
+  }
+
+  function selectDepartment(departmentId: number | null, name?: string) {
     setDept(departmentId);
-    setShowTree(false);
+    setDrilldownName(name ?? null);
+    setOrganizationOpen(false);
   }
 
   const renderGroup = (category: string, keys: string[]) => {
@@ -1205,11 +1221,6 @@ export default function AmoebaPage() {
                   {t("amoeba.workspace.dataDate", { date: overview.asof })}
                 </time>
               )}
-              {overview?.asof && sourceName === "amoeba-stub" && (
-                <span className={styles.samplePill}>
-                  {t("amoeba.workspace.sampleData")}
-                </span>
-              )}
             </div>
           </div>
           <div className={styles.headerControls}>
@@ -1225,14 +1236,14 @@ export default function AmoebaPage() {
                 }))}
               />
             </div>
-            {isAdmin && (
-              <Button
-                icon={<Settings2 size={14} />}
-                onClick={() => setAdminOpen(true)}
-              >
-                {t("amoeba.admin.title")}
-              </Button>
-            )}
+            <Button
+              aria-label={t("amoeba.workspace.organization")}
+              aria-haspopup="dialog"
+              aria-expanded={organizationOpen}
+              title={t("amoeba.workspace.organization")}
+              icon={<Network size={16} aria-hidden />}
+              onClick={openOrganizationPicker}
+            />
             <Button
               aria-label={t("common.refresh")}
               title={t("common.refresh")}
@@ -1264,73 +1275,11 @@ export default function AmoebaPage() {
         )}
 
         <div className={cx(styles.layout, hasData && styles.withNavigation)}>
-          <button
-            className={styles.treeToggle}
-            type="button"
-            aria-expanded={showTree}
-            aria-controls="amoeba-organization"
-            onClick={() => setShowTree(!showTree)}
-          >
-            <GitBranch size={16} aria-hidden />{" "}
-            {t("amoeba.workspace.organization")}
-          </button>
-          <aside
-            id="amoeba-organization"
-            className={cx(styles.treePanel, showTree && styles.treeOpen)}
-          >
-            <div className={styles.treeCaption}>
-              <GitBranch size={16} aria-hidden />
-              {t("amoeba.workspace.organization")}
-            </div>
-            <Input.Search
-              size="small"
-              allowClear
-              placeholder={t("amoeba.tree.search")}
-              value={treeFilter}
-              onChange={(e) => setTreeFilter(e.target.value)}
-            />
-            <div className={styles.allItem}>
-              <button
-                type="button"
-                className={cx(!dept && styles.allItemActive)}
-                onClick={() => selectDepartment(null)}
-              >
-                {t("amoeba.tree.all")}
-              </button>
-            </div>
-            {treeData.length ? (
-              <Tree
-                blockNode
-                showLine={{ showLeafIcon: false }}
-                treeData={treeData as unknown as DataNode[]}
-                expandedKeys={
-                  treeFilter.trim()
-                    ? tree.map((node) => node.department_id)
-                    : treeExpanded ?? rootKeys
-                }
-                onExpand={(keys) => setTreeExpanded(keys)}
-                selectedKeys={dept ? [dept] : []}
-                onSelect={(keys) =>
-                  selectDepartment(keys.length ? String(keys[0]) : null)
-                }
-              />
-            ) : (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={t("amoeba.tree.empty")}
-              />
-            )}
-          </aside>
-
           <div className={styles.content} aria-busy={loading}>
             {firstLoad ? (
               <PumpjackLoader />
             ) : !overview?.asof ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={t("amoeba.empty")}
-                className={styles.center}
-              />
+              <PumpjackLoader empty />
             ) : (
               <>
                 <QuickRead overview={overview} locale={locale} />
@@ -1369,7 +1318,7 @@ export default function AmoebaPage() {
                 </div>
               </section>
             )}
-            {!firstLoad && staticBoardsFailed && (
+            {hasData && staticBoardsFailed && (
               <Alert
                 type="error"
                 message={t("amoeba.sharedBoards.loadFailed")}
@@ -1410,20 +1359,68 @@ export default function AmoebaPage() {
         </div>
       </div>
 
+      <Modal
+        centered
+        width={440}
+        wrapClassName={styles.organizationDialogWrap}
+        classNames={{
+          content: styles.organizationDialog,
+          body: styles.organizationBody,
+        }}
+        title={t("amoeba.workspace.organization")}
+        open={organizationOpen}
+        footer={null}
+        onCancel={() => setOrganizationOpen(false)}
+      >
+        <div className={styles.organizationPicker}>
+          <Input.Search
+            allowClear
+            aria-label={t("amoeba.tree.search")}
+            placeholder={t("amoeba.tree.search")}
+            value={treeFilter}
+            onChange={(e) => setTreeFilter(e.target.value)}
+          />
+          <button
+            type="button"
+            className={styles.allItem}
+            aria-pressed={dept === null}
+            onClick={() => selectDepartment(null)}
+          >
+            {t("amoeba.tree.all")}
+          </button>
+          <div className={styles.organizationTree}>
+            {treeData.length ? (
+              <Tree
+                blockNode
+                showLine={{ showLeafIcon: false }}
+                treeData={treeData as unknown as DataNode[]}
+                expandedKeys={
+                  treeFilter.trim()
+                    ? tree.map((node) => node.department_id)
+                    : treeExpanded ?? rootKeys
+                }
+                onExpand={(keys) => {
+                  if (!treeFilter.trim()) setTreeExpanded(keys);
+                }}
+                selectedKeys={dept === null ? [] : [dept]}
+                onSelect={(_, { node }) => selectDepartment(Number(node.key))}
+              />
+            ) : (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={t("amoeba.tree.empty")}
+              />
+            )}
+          </div>
+        </div>
+      </Modal>
+
       <MetricDrawer
         metricKey={drawerKey}
         dept={dept}
         dim={dim}
         locale={locale}
         onClose={() => setDrawerKey(null)}
-      />
-      <AdminModal
-        open={adminOpen}
-        onClose={() => setAdminOpen(false)}
-        onSynced={() => {
-          void loadTree();
-          void loadBoard();
-        }}
       />
     </>
   );

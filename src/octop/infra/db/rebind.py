@@ -40,6 +40,8 @@ def persist_database_config(config_path: Path, db_config: DatabaseConfig) -> Oct
     if db_config.is_sqlite:
         section["sqlite_path"] = db_config.sqlite_path
     else:
+        if db_config.schema is not None:
+            section["schema"] = db_config.schema
         if db_config.url:
             # Prefer discrete fields for file persistence; keep url only if advanced.
             section["host"] = db_config.host

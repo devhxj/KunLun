@@ -27,7 +27,7 @@ def _setup(tmp_path: Path) -> tuple[AmoebaRepo, DepartmentRepo]:
     return amoeba, DepartmentRepo(db)
 
 
-def _tree(dept_repo: DepartmentRepo) -> dict[str, str]:
+def _tree(dept_repo: DepartmentRepo) -> dict[str, int]:
     root = dept_repo.create("全省", None)
     assert root is not None
     am = dept_repo.create("武汉阿米巴", root.department_id)
@@ -69,7 +69,37 @@ def test_rolled_values_derives_and_rejects_zero_division(tmp_path: Path) -> None
     amoeba.upsert_snapshots([])
     empty = rolled_values(amoeba, [ids["st1"]], metrics, "2020-01-01", "2020-01-02", 1)
     assert empty["chgfee"] is None
-    assert empty["gas"] == 0.0
+    assert empty["gas"] is None
+
+
+def test_sparse_source_keeps_missing_inputs_blank_and_reported_zero_visible(tmp_path: Path) -> None:
+    amoeba, dept_repo = _setup(tmp_path)
+    ids = _tree(dept_repo)
+    amoeba.upsert_snapshots(
+        [
+            (ids["st1"], "2026-11-10", "gas", 12.0),
+            (ids["st1"], "2026-11-10", "die", 0.0),
+            (ids["st1"], "2026-11-11", "nonoilgp", 50.0),
+            (ids["st1"], "2026-11-11", "d1g", 5.0),
+        ]
+    )
+    overview = build_overview(
+        amoeba,
+        department_ids=[ids["st1"]],
+        metrics=amoeba.list_metrics(),
+        asof=date(2026, 11, 11),
+        dim="d",
+    )
+    cards = overview["metrics"]
+    assert cards["die"]["dims"] == {"d": None, "m": 0.0, "y": 0.0}
+    assert cards["oil"]["spark"] == [
+        {"date": "2026-11-10", "value": 12.0},
+        {"date": "2026-11-11", "value": None},
+    ]
+    assert cards["oil"]["comparisons"]["d"] is None
+    assert cards["nonoilgp"]["dims"]["d"] == 50.0
+    assert cards["profit"]["dims"] == {"d": None, "m": None, "y": None}
+    assert cards["dis"]["dims"] == {"d": None, "m": None, "y": None}
 
 
 def test_days_placeholder_uses_dimension_progress(tmp_path: Path) -> None:

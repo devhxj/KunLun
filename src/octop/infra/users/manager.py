@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ except ImportError:  # pragma: no cover - optional PostgreSQL driver
 
 from octop.infra.db.repos._base import UNSET
 from octop.infra.db.repos.audit import ACTOR_ADMIN
+from octop.infra.db.repos.departments import DepartmentAccountTargetMissing
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, OctopError
@@ -133,6 +135,7 @@ class UserManager:
         email: str | None = None,
         role_name: str | None = None,
         directory_provider_id: int | None = None,
+        department_ids: Sequence[int] = (),
     ) -> User:
         if not username:
             raise OctopError(ErrorCode.USERNAME_TAKEN, "username must not be empty")
@@ -179,7 +182,10 @@ class UserManager:
                     sso_provider_id=sso_provider_id,
                     permissions=keys,
                     role_name=role_name,
+                    department_ids=department_ids,
                 )
+            except DepartmentAccountTargetMissing as exc:
+                raise OctopError(ErrorCode.NOT_FOUND, "department not found") from exc
             except Exception as exc:
                 if _is_unique_violation(exc) and normalized_email is not None:
                     raise OctopError(

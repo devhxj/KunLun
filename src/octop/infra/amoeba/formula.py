@@ -45,9 +45,8 @@ def evaluate_formula(
 ) -> float | None:
     """Evaluate ``formula`` against rolled-up absolute values.
 
-    ``values`` maps metric keys to their rolled-up sums (missing = 0, matching
-    the source semantics of "no rows = no activity"); a ``None`` value (e.g.
-    from an upstream division by zero) propagates through the expression.
+    ``values`` maps metric keys to their rolled-up values. An unreported value
+    or an upstream division by zero is represented by ``None`` and propagates.
     ``extra`` binds the ``{{days}}``-style placeholders. Returns ``None`` when a
     division by zero occurs anywhere in the expression.
     """

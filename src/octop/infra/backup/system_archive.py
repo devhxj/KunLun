@@ -251,6 +251,7 @@ def create_system_backup(
                 dump_postgres(
                     db_config.postgresql_conninfo(),
                     db_dest,
+                    schema=db_config.schema,
                     exclude_table_data=() if include_chats else CHAT_TABLES_CHILD_FIRST,
                 )
             else:
@@ -519,7 +520,7 @@ def restore_system_backup(
 
         ownership_remap: dict[str, int] | None = None
         if pool.dialect == "postgresql":
-            restore_postgres(db_config.postgresql_conninfo(), db_path)
+            restore_postgres(db_config.postgresql_conninfo(), db_path, schema=db_config.schema)
         else:
             if isinstance(pool, SqlitePool):
                 restore_sqlite_into_pool(db_path, pool)

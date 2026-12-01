@@ -13,8 +13,8 @@ from psycopg.errors import ForeignKeyViolation
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, bool_int, map_rows, sql_in_placeholders
 
-SnapshotRow = tuple[str, str, str, float]
-BudgetRow = tuple[str, str, str, float]
+SnapshotRow = tuple[int, str, str, float]
+BudgetRow = tuple[int, str, str, float]
 
 
 @dataclass(frozen=True)
@@ -61,14 +61,14 @@ def _is_foreign_key_violation(exc: Exception) -> bool:
     )
 
 
-def _subtree_cte(roots: Sequence[str]) -> str:
+def _subtree_cte(roots: Sequence[int]) -> str:
     """Recursive CTE selecting every department below (and including) the roots."""
     placeholders = sql_in_placeholders(len(roots))
     return (
         "WITH RECURSIVE subtree(department_id) AS ("
-        f"SELECT department_id FROM departments WHERE department_id IN ({placeholders}) "
+        f"SELECT id FROM departments WHERE id IN ({placeholders}) "
         "UNION ALL "
-        "SELECT d.department_id FROM departments d "
+        "SELECT d.id FROM departments d "
         "JOIN subtree s ON d.parent_id = s.department_id)"
     )
 
@@ -215,7 +215,7 @@ class AmoebaRepo:
             conn.execute("DELETE FROM amoeba_metrics WHERE metric_key = ?", (metric_key,))
             return True
 
-    def subtree_ids(self, roots: Sequence[str]) -> list[str]:
+    def subtree_ids(self, roots: Sequence[int]) -> list[int]:
         if not roots:
             return []
         with self._db.connect() as conn:
@@ -243,7 +243,7 @@ class AmoebaRepo:
 
     def sum_snapshots(
         self,
-        department_ids: Sequence[str],
+        department_ids: Sequence[int],
         metric_keys: Sequence[str],
         date_from: str,
         date_to: str,
@@ -265,7 +265,7 @@ class AmoebaRepo:
 
     def last_snapshots(
         self,
-        department_ids: Sequence[str],
+        department_ids: Sequence[int],
         metric_keys: Sequence[str],
         date_from: str,
         date_to: str,
@@ -296,7 +296,7 @@ class AmoebaRepo:
 
     def daily_series(
         self,
-        department_ids: Sequence[str],
+        department_ids: Sequence[int],
         metric_keys: Sequence[str],
         date_from: str,
         date_to: str,
@@ -322,11 +322,11 @@ class AmoebaRepo:
 
     def sum_by_department(
         self,
-        department_ids: Sequence[str],
+        department_ids: Sequence[int],
         metric_keys: Sequence[str],
         date_from: str,
         date_to: str,
-    ) -> list[tuple[str, str, float]]:
+    ) -> list[tuple[int, str, float]]:
         """``(department_id, metric_key, total)`` rows for per-unit rankings."""
         if not department_ids or not metric_keys:
             return []
@@ -343,7 +343,7 @@ class AmoebaRepo:
             ).fetchall()
         return [(r["department_id"], r["metric_key"], float(r["total"] or 0.0)) for r in rows]
 
-    def latest_snapshot_date(self, department_ids: Sequence[str] | None = None) -> str | None:
+    def latest_snapshot_date(self, department_ids: Sequence[int] | None = None) -> str | None:
         where = ""
         params: list[Any] = []
         if department_ids:
@@ -372,7 +372,7 @@ class AmoebaRepo:
         return len(rows)
 
     def sum_budgets(
-        self, department_ids: Sequence[str], metric_keys: Sequence[str], period: str
+        self, department_ids: Sequence[int], metric_keys: Sequence[str], period: str
     ) -> dict[str, float]:
         if not department_ids or not metric_keys:
             return {}
@@ -390,7 +390,7 @@ class AmoebaRepo:
 
     # ---- user↔department bindings (data scope) ---------------------------
 
-    def user_department_ids(self, user_id: int) -> list[str]:
+    def user_department_ids(self, user_id: int) -> list[int]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT department_id FROM user_departments WHERE user_id = ? ORDER BY department_id",
@@ -398,16 +398,16 @@ class AmoebaRepo:
             ).fetchall()
         return [r["department_id"] for r in rows]
 
-    def set_user_departments(self, user_id: int, department_ids: Sequence[str]) -> list[str] | None:
+    def set_user_departments(self, user_id: int, department_ids: Sequence[int]) -> list[int] | None:
         """Replace a user's bindings; None signals an unknown department id."""
         wanted = list(dict.fromkeys(department_ids))
         with self._db.transaction() as conn:
             if wanted:
                 ph = sql_in_placeholders(len(wanted))
                 known = {
-                    r["department_id"]
+                    r["id"]
                     for r in conn.execute(
-                        f"SELECT department_id FROM departments WHERE department_id IN ({ph})",
+                        f"SELECT id FROM departments WHERE id IN ({ph})",
                         wanted,
                     ).fetchall()
                 }
@@ -420,7 +420,7 @@ class AmoebaRepo:
             )
         return wanted
 
-    def bound_user_ids(self, department_id: str) -> list[int]:
+    def bound_user_ids(self, department_id: int) -> list[int]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT user_id FROM user_departments WHERE department_id = ?",

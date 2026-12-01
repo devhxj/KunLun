@@ -1,6 +1,6 @@
 """Knowledge-base original files: local directory or PostgreSQL file table.
 
-PostgreSQL mode stores bytes in ``public.knowledge_files`` and keeps a local
+PostgreSQL mode stores bytes in ``knowledge_files`` and keeps a local
 copy so parsers and ``FileResponse`` can keep reading a path. The table is
 the source of truth; the local file is refreshed from it on read.
 """
@@ -29,7 +29,9 @@ class KnowledgeBlobs:
     def __init__(self, database: DatabaseConfig | None) -> None:
         self._backend: PostgresBackend | None = None
         if database is not None and database.is_postgresql:
-            self._backend = open_postgres_files(database, schema="public", table=KNOWLEDGE_FILES)
+            self._backend = open_postgres_files(
+                database, schema=database.schema or "public", table=KNOWLEDGE_FILES
+            )
 
     @classmethod
     def from_services(cls, services: Any) -> KnowledgeBlobs:

@@ -6,6 +6,8 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from octop.infra.amoeba import source
+from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
 from tests.support.auth import TEST_PASSWORD, bearer, login
 
 OVERVIEW = "/api/amoeba/overview"
@@ -152,7 +154,7 @@ async def test_personal_dashboard_visibility_and_replacement(env) -> None:
     assert (await client.get(f"{SHARED_BOARDS}/{legacy_id}", headers=outsider)).content == original
 
 
-async def _seed_tree(server: Any) -> dict[str, str]:
+async def _seed_tree(server: Any, monkeypatch: Any) -> tuple[dict[str, int], list]:
     repos = server.services.repos
     root = repos.department_repo.create("全省", None)
     assert root is not None
@@ -166,17 +168,39 @@ async def _seed_tree(server: Any) -> dict[str, str]:
     assert st2 is not None
     st3 = repos.department_repo.create("荆州古城站", other.department_id)
     assert st3 is not None
-    repos.amoeba_repo.upsert_snapshots(
-        [
-            (st1.department_id, "2026-11-11", "gas", 100.0),
-            (st1.department_id, "2026-11-11", "die", 50.0),
-            (st1.department_id, "2026-11-11", "rev", 40000.0),
-            (st2.department_id, "2026-11-11", "gas", 25.0),
-            (st2.department_id, "2026-11-11", "die", 25.0),
-            # Outside the first amoeba — must never leak into its scope.
-            (st3.department_id, "2026-11-11", "gas", 777.0),
-        ]
+    facts = [
+        (st1.department_id, "2026-11-11", "gas", 100.0),
+        (st1.department_id, "2026-11-11", "die", 50.0),
+        (st1.department_id, "2026-11-11", "rev", 40000.0),
+        (st2.department_id, "2026-11-11", "gas", 25.0),
+        (st2.department_id, "2026-11-11", "die", 25.0),
+        (st3.department_id, "2026-11-11", "gas", 777.0),
+        (st3.department_id, "2026-11-11", "die", 0.0),
+    ]
+    for department in (am, other, st1, st2, st3):
+        repos.department_repo.save_profile(
+            department.department_id,
+            department.name,
+            None,
+            json.dumps({"site_code": f"S{department.department_id}"}),
+        )
+    store = AmoebaSourceSettingsStore(
+        settings_repo=repos.settings_repo, secret_repo=repos.secret_repo
     )
+    store.save(enabled=True, url="http://127.0.0.1:8765/mcp", token="test-token")
+
+    async def board_data(url, token, *, unit_keys, metric_keys, date_from, date_to):
+        assert (url, token) == ("http://127.0.0.1:8765/mcp", "test-token")
+        return {
+            "rows": [
+                {"unit_key": f"S{dept}", "date": day, "metric_key": key, "value": value}
+                for dept, day, key, value in facts
+                if f"S{dept}" in unit_keys and key in metric_keys and date_from <= day <= date_to
+            ],
+            "budgets": [],
+        }
+
+    monkeypatch.setattr(source, "fetch_board_data", board_data)
     return {
         "root": root.department_id,
         "am": am.department_id,
@@ -184,12 +208,12 @@ async def _seed_tree(server: Any) -> dict[str, str]:
         "st1": st1.department_id,
         "st2": st2.department_id,
         "st3": st3.department_id,
-    }
+    }, facts
 
 
-async def test_amoeba_overview_rollup_and_permission_scope(env) -> None:
+async def test_amoeba_overview_rollup_and_permission_scope(env, monkeypatch) -> None:
     client, server, auth = env
-    ids = await _seed_tree(server)
+    ids, facts = await _seed_tree(server, monkeypatch)
 
     assert (await client.get(OVERVIEW)).status_code == 401
     overview = await client.get(OVERVIEW, headers=auth, params={"dim": "d"})
@@ -231,12 +255,43 @@ async def test_amoeba_overview_rollup_and_permission_scope(env) -> None:
     assert user.status_code == 201, user.text
     member_auth = bearer(await login(client, username="amember", password=TEST_PASSWORD))
     assert (await client.get(SOURCE, headers=member_auth)).status_code == 403
-    assert (await client.post("/api/amoeba/sync", headers=member_auth)).status_code == 403
 
 
-async def test_amoeba_data_scope_from_department_binding(env) -> None:
+async def test_board_requeries_mcp_and_ignores_persisted_demo_values(env, monkeypatch) -> None:
     client, server, auth = env
-    ids = await _seed_tree(server)
+    ids, facts = await _seed_tree(server, monkeypatch)
+    repo = server.services.repos.amoeba_repo
+    repo.upsert_snapshots([(ids["st1"], "2026-11-30", "kwh", 999.0)])
+    repo.upsert_budgets([(ids["st1"], "2026-11", "oil", 1000.0)])
+
+    params = {"dept": ids["st1"], "dim": "m"}
+    first = (await client.get(OVERVIEW, headers=auth, params=params)).json()
+    assert first["asof"] == "2026-11-11"
+    assert first["metrics"]["oil"]["dims"]["m"] == 150.0
+    assert first["metrics"]["oil"]["budget_value"] is None
+    assert first["metrics"]["kwh"]["dims"]["m"] is None
+
+    facts[0] = (ids["st1"], "2026-11-11", "gas", 125.0)
+    second = (await client.get(OVERVIEW, headers=auth, params=params)).json()
+    assert second["metrics"]["oil"]["dims"]["m"] == 175.0
+    assert repo.latest_snapshot_date() == "2026-11-30"
+
+
+async def test_amoeba_data_scope_from_department_binding(env, monkeypatch) -> None:
+    client, server, auth = env
+    ids, _ = await _seed_tree(server, monkeypatch)
+    repo = server.services.repos.department_repo
+    for key in ("root", "st1", "other"):
+        assert repo.set_jiaguan(ids[key], True)
+
+    admin_tree = await client.get(TREE, headers=auth)
+    assert admin_tree.status_code == 200, admin_tree.text
+    assert admin_tree.json()["restricted"] is False
+    assert {d["department_id"]: d["parent_id"] for d in admin_tree.json()["departments"]} == {
+        ids["root"]: None,
+        ids["st1"]: ids["root"],
+        ids["other"]: ids["root"],
+    }
 
     user = await client.post(
         "/api/users",
@@ -254,14 +309,17 @@ async def test_amoeba_data_scope_from_department_binding(env) -> None:
     empty = await client.get(OVERVIEW, headers=member_auth)
     assert empty.json()["metrics"] == {}
 
-    # Bind to the first amoeba → tree and overview collapse to its subtree.
+    # Bind to the first amoeba. The tree shows only marked nodes inside its subtree.
     put = await client.put(
         BINDINGS, headers=auth, json={"user_id": member_id, "department_ids": [ids["am"]]}
     )
     assert put.status_code == 200, put.text
     scoped_tree = await client.get(TREE, headers=member_auth)
-    names = {d["name"] for d in scoped_tree.json()["departments"]}
-    assert names == {"武汉阿米巴", "雄楚大道站", "珞喻路站"}
+    assert scoped_tree.status_code == 200, scoped_tree.text
+    assert scoped_tree.json() == {
+        "departments": [{"department_id": ids["st1"], "parent_id": None, "name": "雄楚大道站"}],
+        "restricted": True,
+    }
 
     scoped = await client.get(OVERVIEW, headers=member_auth)
     assert scoped.json()["metrics"]["gas"]["dims"]["d"] == 125.0  # st3 excluded
@@ -279,17 +337,17 @@ async def test_amoeba_data_scope_from_department_binding(env) -> None:
 
     # Unknown department in bindings is rejected.
     bad = await client.put(
-        BINDINGS, headers=auth, json={"user_id": member_id, "department_ids": ["missing"]}
+        BINDINGS, headers=auth, json={"user_id": member_id, "department_ids": [2147483647]}
     )
     assert bad.status_code == 404
 
 
-async def test_amoeba_unit_comparison_includes_direct_and_subtree_facts(env) -> None:
+async def test_amoeba_unit_comparison_includes_direct_and_subtree_facts(env, monkeypatch) -> None:
     client, server, auth = env
-    ids = await _seed_tree(server)
+    ids, facts = await _seed_tree(server, monkeypatch)
     repos = server.services.repos
     assert repos.department_repo.create("公司机关", ids["root"]) is not None
-    repos.amoeba_repo.upsert_snapshots(
+    facts.extend(
         [
             (ids["am"], "2026-11-11", "gas", 10.0),
             (ids["other"], "2026-11-11", "kwh", 0.0),
@@ -384,11 +442,6 @@ async def test_amoeba_source_config_and_metric_admin(env_admin_client) -> None:
     assert disable.json() == {"metric_key": "oil", "disabled": True}
     removed = await client.delete(f"{METRICS}/custom_kpi", headers=auth)
     assert removed.json() == {"metric_key": "custom_kpi", "deleted": True}
-
-    # Sync without a configured source surfaces a clean error.
-    sync = await client.post("/api/amoeba/sync", headers=auth)
-    assert sync.status_code == 400
-    assert sync.json()["error"]["code"] == "AMOEBA_SOURCE_NOT_CONFIGURED"
 
 
 async def test_amoeba_leaves_wall_and_narrative_shape(env_admin_client) -> None:

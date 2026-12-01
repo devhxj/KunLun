@@ -478,7 +478,7 @@ def _relation_exists(db: DatabasePool, table: str, conn: Any | None = None) -> b
         if db.dialect == "postgresql":
             row = cursor.execute(
                 "SELECT 1 FROM information_schema.tables "
-                "WHERE table_schema = 'public' AND table_name = ?",
+                "WHERE table_schema = current_schema() AND table_name = ?",
                 (table,),
             ).fetchone()
         else:
@@ -499,7 +499,7 @@ def _relation_columns(db: DatabasePool, table: str) -> set[str]:
         if db.dialect == "postgresql":
             rows = conn.execute(
                 "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = 'public' AND table_name = ?",
+                "WHERE table_schema = current_schema() AND table_name = ?",
                 (table,),
             ).fetchall()
             return {str(row["column_name"] if isinstance(row, Mapping) else row[0]) for row in rows}
@@ -2275,6 +2275,37 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
             for statement in updates:
                 conn.execute(statement)
         return
+    if version == 30:
+        add_column, update_version = _split_sql_statements(sql)
+        with db.transaction() as conn:
+            columns = conn.execute("PRAGMA table_info(departments)").fetchall()
+            if not any(row["name"] == "data_level" for row in columns):
+                conn.execute(add_column)
+            conn.execute(update_version)
+        return
+    if version == 31:
+        with db.transaction() as conn:
+            columns = conn.execute("PRAGMA table_info(departments)").fetchall()
+            if any(row["name"] == "department_id" for row in columns):
+                for statement in _split_sql_statements(sql):
+                    conn.execute(statement)
+            else:
+                conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
+    if version in (32, 33):
+        with db.transaction() as conn:
+            if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
+                return
+            if version == 32:
+                max_id = conn.execute("SELECT MAX(id) FROM departments").fetchone()[0]
+                seq = conn.execute(
+                    "SELECT seq FROM sqlite_sequence WHERE name = 'departments'"
+                ).fetchone()
+                if max(max_id or 0, seq[0] if seq else 0) > 2147473647:
+                    raise ValueError("department IDs cannot be offset within the integer range")
+            for statement in _split_sql_statements(sql):
+                conn.execute(statement)
+        return
     with db.connect() as conn:
         conn.executescript(sql)
 
@@ -2472,11 +2503,30 @@ def _expand_page_tab_permissions(db: DatabasePool) -> None:
             )
 
 
+def _ensure_department_jiaguan_schema(db: DatabasePool, path: Path) -> None:
+    add_column, update_version = _split_sql_statements(path.read_text(encoding="utf-8"))
+    with db.transaction() as conn:
+        if db.dialect == "postgresql":
+            conn.execute("LOCK TABLE _schema_version IN EXCLUSIVE MODE")
+            conn.execute(add_column)
+        elif not any(
+            row["name"] == "is_jiaguan" for row in conn.execute("PRAGMA table_info(departments)")
+        ):
+            conn.execute(add_column)
+        if conn.execute("SELECT version FROM _schema_version").fetchone()[0] < 34:
+            conn.execute(update_version)
+
+
 def run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
     for version, path in _discover(db.dialect):
-        if version <= _current_version(db):
+        applied = version <= _current_version(db)
+        if version == 34:
+            if not applied or "is_jiaguan" not in _table_columns(db, "departments"):
+                _ensure_department_jiaguan_schema(db, path)
+            continue
+        if applied:
             continue
         # v18 touches optional ``user_invites``; use the idempotent helper for both
         # dialects so restores from pre-invite physical schemas do not fail.
@@ -2491,6 +2541,10 @@ def run_migrations(db: DatabasePool) -> None:
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
+                if version in (32, 33):
+                    conn.execute("LOCK TABLE _schema_version IN EXCLUSIVE MODE")
+                    if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
+                        continue
                 _apply_postgresql_migration(conn, sql)
             if version == 3:
                 from octop.infra.db.repos.threads import repair_all_legacy_thread_titles

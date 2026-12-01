@@ -568,7 +568,7 @@ Module boundaries and coding conventions: [AGENTS.md](AGENTS.md).
 
 ## 📋 Changelog
 
-The KunLun Amoeba dashboard brings key figures, daily, monthly and yearly comparisons, trends, and rankings together on one page. Use the right-hand indicator navigation to jump between sections. A local MCP stub can populate existing Hubei branches with labeled sample data for provincial rollups.
+The KunLun three-level dashboard queries live operating data through the Amoeba MCP. The organization picker in the header lists the Jiaguan departments available to the signed-in account. Set up the [Amoeba MCP source](docs/amoeba-mcp-source.md) in Connectors. PostgreSQL deployments can use a dedicated KunLun schema.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 

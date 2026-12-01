@@ -13,6 +13,7 @@ import {
 } from "antd";
 import { useTranslation } from "react-i18next";
 import {
+  departmentDataLevels,
   departmentsApi,
   type Department,
   type DepartmentDetails,
@@ -23,10 +24,12 @@ import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { formatServerIsoDateTime } from "../../../utils/formatMessageTime";
 import styles from "./index.module.less";
+import DepartmentAccountsPanel from "./DepartmentAccountsPanel";
 
 const groups = {
-  organization: ["full_name", "enabled", "effective_date", "code_path"],
+  organization: ["full_name", "enabled", "effective_date"],
   station: [
+    "code_path",
     "province_company_code",
     "province_company_name",
     "city_company_code",
@@ -39,6 +42,7 @@ const groups = {
     "erp_code",
     "site_type",
     "operating_status",
+    "source_station_updated_at",
   ],
   operations: [
     "source_site_status",
@@ -46,8 +50,6 @@ const groups = {
     "business_type_code",
     "management_type_code",
     "service_items",
-  ],
-  contact: [
     "administrative_region",
     "address",
     "contact_name",
@@ -61,18 +63,22 @@ type ProfileField =
   | "name"
   | "parent"
   | "sort_order"
+  | "data_level"
+  | "id_path"
   | "name_path"
   | "updated_at";
 
 interface Props {
   department: Department;
-  ancestors: Department[];
+  parent?: Department;
+  revision: number;
   onSaved: () => void;
 }
 
 export default function DepartmentProfilePanel({
   department,
-  ancestors,
+  parent,
+  revision,
   onSaved,
 }: Props) {
   const { t } = useTranslation();
@@ -86,9 +92,6 @@ export default function DepartmentProfilePanel({
   const [editorTab, setEditorTab] = useState("organization");
   const [saving, setSaving] = useState(false);
   const { department_id: id } = department;
-  const parent = ancestors.at(-1)?.name;
-  const namePath =
-    [...ancestors.map((node) => node.name), department.name].join("/") + "/";
 
   useEffect(() => {
     let active = true;
@@ -103,7 +106,7 @@ export default function DepartmentProfilePanel({
     return () => {
       active = false;
     };
-  }, [id, retry]);
+  }, [id, department.name, revision, retry]);
 
   const label = (field: ProfileField) =>
     t(`adminUsers.departments.fields.${field}`);
@@ -115,17 +118,29 @@ export default function DepartmentProfilePanel({
     { value: true, label: t("adminUsers.departments.yes") },
     { value: false, label: t("adminUsers.departments.no") },
   ];
+  const dataLevelOptions = departmentDataLevels.map((value) => ({
+    value,
+    label: t(`adminUsers.departments.dataLevels.${value}`),
+  }));
+  const unsetLevel = t("adminUsers.departments.dataLevels.unset");
 
   function fieldValue(field: ProfileField) {
     switch (field) {
       case "name":
         return department.name;
       case "parent":
-        return parent;
+        return parent?.name;
+      case "id_path":
+        return profile?.id_path;
       case "name_path":
-        return namePath;
+        return profile?.name_path;
       case "sort_order":
         return profile?.sort_order;
+      case "data_level":
+        return (
+          dataLevelOptions.find(({ value }) => value === profile?.data_level)
+            ?.label ?? unsetLevel
+        );
       case "updated_at":
         return profile?.updated_at
           ? formatServerIsoDateTime(profile.updated_at, timeZone)
@@ -153,7 +168,7 @@ export default function DepartmentProfilePanel({
       <div
         key={field}
         className={
-          field === "code_path" ||
+          field === "id_path" ||
           field === "name_path" ||
           field === "address" ||
           field === "service_items"
@@ -181,15 +196,18 @@ export default function DepartmentProfilePanel({
   }
 
   async function save(values: DepartmentProfileInput) {
-    if (saving) return;
+    if (saving || !profile) return;
     setSaving(true);
     try {
       const saved = await departmentsApi.saveProfile(id, {
         ...values,
         name: values.name.trim(),
         sort_order: values.sort_order ?? null,
+        data_level: values.data_level ?? null,
         details: {
           ...values.details,
+          source_station_record_id: profile.details.source_station_record_id,
+          source_station_id: profile.details.source_station_id,
           effective_date: values.details.effective_date || null,
         },
       });
@@ -234,13 +252,13 @@ export default function DepartmentProfilePanel({
         "enabled",
         "sort_order",
         "effective_date",
-        "code_path",
+        "data_level",
+        "id_path",
         "name_path",
       ],
     ],
     ["station", groups.station],
-    ["operations", groups.operations],
-    ["contact", [...groups.contact, "updated_at"]],
+    ["operations", [...groups.operations, "updated_at"]],
   ];
 
   return (
@@ -257,15 +275,25 @@ export default function DepartmentProfilePanel({
             {t("adminUsers.departments.editProfile")}
           </Button>
         }
-        items={sections.map(([section, fields]) => ({
-          key: section,
-          label: t(`adminUsers.departments.sections.${section}`),
-          children: (
-            <dl className={styles.departmentProfileGrid}>
-              {fields.map(displayField)}
-            </dl>
-          ),
-        }))}
+        items={[
+          ...sections.map(([section, fields]) => ({
+            key: section,
+            label: t(`adminUsers.departments.sections.${section}`),
+            children: (
+              <dl className={styles.departmentProfileGrid}>
+                {fields.map(displayField)}
+              </dl>
+            ),
+          })),
+          {
+            key: "accounts",
+            label: t("adminUsers.departments.sections.accounts"),
+            destroyOnHidden: true,
+            children: (
+              <DepartmentAccountsPanel key={revision} departmentId={id} />
+            ),
+          },
+        ]}
       />
       <Modal
         open={editing}
@@ -330,6 +358,15 @@ export default function DepartmentProfilePanel({
                     </>
                   )}
                   {fields.map(editField)}
+                  {section === "organization" && (
+                    <Form.Item name="data_level" label={label("data_level")}>
+                      <Select
+                        allowClear
+                        options={dataLevelOptions}
+                        placeholder={unsetLevel}
+                      />
+                    </Form.Item>
+                  )}
                 </div>
               ),
             }))}

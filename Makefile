@@ -14,7 +14,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-REPO_ROOT     := $(shell pwd)
+REPO_ROOT     := $(CURDIR)
 DASHBOARD_DIR := $(REPO_ROOT)/dashboard
 DASHBOARD_DEST := $(REPO_ROOT)/src/octop/dashboard
 DIST_DIR      := $(REPO_ROOT)/dist
@@ -30,6 +30,13 @@ PYTHON := $(if $(UV),uv run python,python3)
 PIP  := $(if $(UV),uv pip,python3 -m pip)
 # Parallel workers for make test / make test-fast (override: make test PYTEST_JOBS=4)
 PYTEST_JOBS ?= auto
+
+ifeq ($(OS),Windows_NT)
+# Match the UTF-8 defaults used by the checks on Linux.
+export PYTHONUTF8 ?= 1
+# PowerShell preserves PATH when npm launches package scripts on Windows.
+export npm_config_script_shell ?= pwsh.exe
+endif
 
 # ─── Help ────────────────────────────────────────────────────────────────────
 
@@ -95,10 +102,10 @@ build: build-frontend build-wheel
 .PHONY: build-frontend
 build-frontend:
 	@echo "[build-frontend] Installing npm dependencies..."
-	cd $(DASHBOARD_DIR) && npm ci
+	cd "$(DASHBOARD_DIR)" && npm ci
 	@echo "[build-frontend] Building dashboard (output: $(DASHBOARD_DEST))..."
 	# Render peaks above 2GB (Full GC, then OOM at 2048 on GitHub runners).
-	cd $(DASHBOARD_DIR) && NODE_ENV=production NODE_OPTIONS="--max-old-space-size=4096" npm run build
+	cd "$(DASHBOARD_DIR)" && NODE_ENV=production NODE_OPTIONS="--max-old-space-size=4096" npm run build
 	@echo "[build-frontend] Done."
 
 .PHONY: build-wheel
@@ -160,13 +167,13 @@ publish-test:
 dev:
 	@echo "[dev] Starting frontend and backend dev servers (Ctrl-C to stop both)..."
 	@trap 'kill 0' SIGINT; \
-	(cd $(DASHBOARD_DIR) && npm run dev) & \
+	(cd "$(DASHBOARD_DIR)" && npm run dev) & \
 	($(RUN) octop run) & \
 	wait
 
 .PHONY: dev-frontend
 dev-frontend:
-	cd $(DASHBOARD_DIR) && npm run dev
+	cd "$(DASHBOARD_DIR)" && npm run dev
 
 .PHONY: dev-backend
 dev-backend:
@@ -262,19 +269,19 @@ test-affected:
 .PHONY: lint-frontend
 lint-frontend:
 	@echo "[lint-frontend] ESLint..."
-	cd $(DASHBOARD_DIR) && npm run lint
+	cd "$(DASHBOARD_DIR)" && npm run lint
 	@echo "[lint-frontend] Prettier check..."
-	cd $(DASHBOARD_DIR) && npm run format:check
+	cd "$(DASHBOARD_DIR)" && npm run format:check
 
 .PHONY: format-frontend
 format-frontend:
 	@echo "[format-frontend] Prettier..."
-	cd $(DASHBOARD_DIR) && npm run format
+	cd "$(DASHBOARD_DIR)" && npm run format
 
 .PHONY: typecheck-frontend
 typecheck-frontend:
 	@echo "[typecheck-frontend] tsc..."
-	cd $(DASHBOARD_DIR) && npx tsc -b
+	cd "$(DASHBOARD_DIR)" && npx tsc -b
 
 # ─── Quality (full stack) ────────────────────────────────────────────────────
 

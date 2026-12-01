@@ -89,7 +89,9 @@ def _count_users(conn: Any, driver: str) -> int:
         if found is None:
             return 0
     else:
-        found = conn.execute("SELECT to_regclass('public.users')").fetchone()
+        found = conn.execute(
+            "SELECT to_regclass(quote_ident(current_schema()) || '.users')"
+        ).fetchone()
         if found is None or found[0] is None:
             return 0
     row = conn.execute("SELECT COUNT(*) FROM users").fetchone()

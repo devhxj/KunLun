@@ -90,6 +90,9 @@ class DatabaseSetupBody(BaseModel):
     host: str | None = None
     port: int = 5432
     database: str | None = None
+    database_schema: str | None = Field(
+        default=None, alias="schema", description="Existing PostgreSQL schema for Octop tables."
+    )
     user: str | None = None
     password: str | None = None
     url: str | None = None
@@ -107,6 +110,8 @@ class DatabaseSetupBody(BaseModel):
         out["port"] = self.port
         if self.database is not None:
             out["database"] = self.database
+        if self.database_schema is not None:
+            out["schema"] = self.database_schema
         if self.user is not None:
             out["user"] = self.user
         if self.password is not None:

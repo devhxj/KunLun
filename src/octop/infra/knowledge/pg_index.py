@@ -2,7 +2,7 @@
 
 ``CREATE EXTENSION vector`` is an operator step (see
 ``deploy/docker/postgres/init-vector.sql`` and ADR 002). This module only creates
-``public.knowledge_chunks`` once the ``vector`` type exists.
+``knowledge_chunks`` once the ``vector`` type exists.
 """
 
 from __future__ import annotations
@@ -15,20 +15,19 @@ from octop.config import DatabaseConfig
 from octop.infra.db.file_store import KNOWLEDGE_CHUNKS, adopt_legacy_content_tables
 from octop.infra.knowledge.index import Hit
 
-_TABLE = f"public.{KNOWLEDGE_CHUNKS}"
-
 
 def _vector_literal(values: Sequence[float]) -> str:
     return "[" + ",".join(format(float(value), ".8g") for value in values) + "]"
 
 
 class PgVectorKnowledgeIndex:
-    """Cosine search over ``public.knowledge_chunks`` for one knowledge base."""
+    """Cosine search over ``knowledge_chunks`` for one knowledge base."""
 
     def __init__(self, kb_id: str, database: DatabaseConfig) -> None:
         self._kb_id = kb_id
         self._database = database
         self._conninfo = database.postgresql_conninfo()
+        self._table = f'"{database.schema or "public"}".{KNOWLEDGE_CHUNKS}'
         self._ensure_schema()
 
     def _connect(self) -> Any:
@@ -48,7 +47,7 @@ class PgVectorKnowledgeIndex:
             adopt_legacy_content_tables(self._database)
             conn.execute(
                 f"""
-                CREATE TABLE IF NOT EXISTS {_TABLE} (
+                CREATE TABLE IF NOT EXISTS {self._table} (
                     kb_id TEXT NOT NULL,
                     chunk_id TEXT NOT NULL,
                     doc_id TEXT NOT NULL,
@@ -63,7 +62,7 @@ class PgVectorKnowledgeIndex:
             conn.execute(
                 f"""
                 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_doc
-                ON {_TABLE} (kb_id, doc_id)
+                ON {self._table} (kb_id, doc_id)
                 """
             )
             conn.commit()
@@ -101,14 +100,14 @@ class PgVectorKnowledgeIndex:
             )
         with self._connect() as conn:
             conn.execute(
-                f"DELETE FROM {_TABLE} WHERE kb_id = %s AND doc_id = %s",
+                f"DELETE FROM {self._table} WHERE kb_id = %s AND doc_id = %s",
                 (self._kb_id, doc_id),
             )
             if rows:
                 with conn.cursor() as cur:
                     cur.executemany(
                         f"""
-                        INSERT INTO {_TABLE}
+                        INSERT INTO {self._table}
                             (kb_id, chunk_id, doc_id, ordinal, text, embedding, meta_json)
                         VALUES (%s, %s, %s, %s, %s, %s::vector, %s)
                         """,
@@ -121,7 +120,7 @@ class PgVectorKnowledgeIndex:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT ordinal, text FROM {_TABLE}
+                SELECT ordinal, text FROM {self._table}
                 WHERE kb_id = %s AND doc_id = %s
                 ORDER BY ordinal
                 """,
@@ -134,7 +133,7 @@ class PgVectorKnowledgeIndex:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT text, embedding::text, meta_json FROM {_TABLE}
+                SELECT text, embedding::text, meta_json FROM {self._table}
                 WHERE kb_id = %s AND doc_id = %s
                 ORDER BY ordinal
                 """,
@@ -155,7 +154,7 @@ class PgVectorKnowledgeIndex:
     def delete_doc(self, doc_id: str) -> None:
         with self._connect() as conn:
             conn.execute(
-                f"DELETE FROM {_TABLE} WHERE kb_id = %s AND doc_id = %s",
+                f"DELETE FROM {self._table} WHERE kb_id = %s AND doc_id = %s",
                 (self._kb_id, doc_id),
             )
             conn.commit()
@@ -163,7 +162,7 @@ class PgVectorKnowledgeIndex:
     def delete_kb(self) -> None:
         with self._connect() as conn:
             conn.execute(
-                f"DELETE FROM {_TABLE} WHERE kb_id = %s",
+                f"DELETE FROM {self._table} WHERE kb_id = %s",
                 (self._kb_id,),
             )
             conn.commit()
@@ -182,7 +181,7 @@ class PgVectorKnowledgeIndex:
                 f"""
                 SELECT chunk_id, doc_id, ordinal, text, meta_json,
                        1 - (embedding <=> %s::vector) AS score
-                FROM {_TABLE}
+                FROM {self._table}
                 WHERE kb_id = %s
                 ORDER BY embedding <=> %s::vector
                 LIMIT %s

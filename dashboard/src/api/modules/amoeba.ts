@@ -4,8 +4,8 @@ import type { ResourceVisibilityMode } from "./userGroups";
 export type AmoebaDim = "d" | "m" | "y";
 
 export interface AmoebaDepartmentNode {
-  department_id: string;
-  parent_id: string | null;
+  department_id: number;
+  parent_id: number | null;
   name: string;
 }
 
@@ -45,7 +45,7 @@ export interface AmoebaOverview {
   comparison?: {
     metric_keys: string[];
     rows: Array<{
-      department_id: string;
+      department_id: number;
       name: string;
       values: Partial<Record<string, number | null>>;
     }>;
@@ -55,7 +55,7 @@ export interface AmoebaOverview {
 export interface AmoebaMetricDetail {
   metric: AmoebaMetricCard;
   trend: Array<{ date: string; value: number | null }>;
-  ranking: Array<{ department_id: string; name: string; value: number }>;
+  ranking: Array<{ department_id: number; name: string; value: number }>;
 }
 
 export type AmoebaInsightLevel = "risk" | "warn" | "opp" | "info";
@@ -74,19 +74,11 @@ export interface AmoebaNarrative {
 }
 
 export interface AmoebaLeafRow {
-  department_id: string;
+  department_id: number;
   name: string;
   value: number;
   delta_pct: number | null;
   share: number | null;
-}
-
-export interface AmoebaStatus {
-  asof: string;
-  source_name?: string;
-  last_sync_at: number | null;
-  last_sync_at_age_s: number | null;
-  source_configured: boolean;
 }
 
 export interface AmoebaSourceConfig {
@@ -94,9 +86,6 @@ export interface AmoebaSourceConfig {
   url: string;
   token_set: boolean;
   configured: boolean;
-  sync_days: number;
-  auto_sync: boolean;
-  sync_schedule: string;
 }
 
 export interface AmoebaMetricAdmin {
@@ -185,7 +174,7 @@ export const amoebaApi = {
     }),
   tree: () => request<AmoebaTree>(`${path}/tree`),
   overview: (opts: {
-    dept?: string | null;
+    dept?: number | null;
     dim: AmoebaDim;
     includeComparison?: boolean;
   }) =>
@@ -198,7 +187,7 @@ export const amoebaApi = {
     ),
   metricDetail: (
     metricKey: string,
-    opts: { dept?: string | null; dim: AmoebaDim },
+    opts: { dept?: number | null; dim: AmoebaDim },
   ) =>
     request<AmoebaMetricDetail>(
       `${path}/metrics/${encodeURIComponent(metricKey)}${qs({
@@ -206,11 +195,11 @@ export const amoebaApi = {
         dim: opts.dim,
       })}`,
     ),
-  summary: (opts: { dept?: string | null; dim: AmoebaDim }) =>
+  summary: (opts: { dept?: number | null; dim: AmoebaDim }) =>
     request<AmoebaNarrative>(
       `${path}/summary${qs({ dept: opts.dept, dim: opts.dim })}`,
     ),
-  leaves: (opts: { metric: string; dept?: string | null; dim: AmoebaDim }) =>
+  leaves: (opts: { metric: string; dept?: number | null; dim: AmoebaDim }) =>
     request<{ rows: AmoebaLeafRow[] }>(
       `${path}/leaves${qs({
         metric: opts.metric,
@@ -218,7 +207,6 @@ export const amoebaApi = {
         dim: opts.dim,
       })}`,
     ),
-  status: () => request<AmoebaStatus>(`${path}/status`),
   getSource: () => request<AmoebaSourceConfig>(`${path}/source`),
   saveSource: (body: Partial<AmoebaSourceConfig> & { token?: string }) =>
     request<AmoebaSourceConfig>(`${path}/source`, {
@@ -232,13 +220,6 @@ export const amoebaApi = {
       missing?: string[];
       error?: string;
     }>(`${path}/source/test`, { method: "POST", body: JSON.stringify(body) }),
-  sync: () =>
-    request<{
-      units: number;
-      snapshot_rows: number;
-      budget_rows: number;
-      asof: string;
-    }>(`${path}/sync`, { method: "POST", body: JSON.stringify({}) }),
   listMetrics: () =>
     request<{ metrics: AmoebaMetricAdmin[] }>(`${path}/metrics`),
   createMetric: (body: Partial<AmoebaMetricAdmin>) =>
@@ -260,11 +241,11 @@ export const amoebaApi = {
       { method: "DELETE" },
     ),
   getBindings: (userId: number) =>
-    request<{ user_id: number; department_ids: string[] }>(
+    request<{ user_id: number; department_ids: number[] }>(
       `${path}/bindings${qs({ user_id: userId })}`,
     ),
-  saveBindings: (userId: number, departmentIds: string[]) =>
-    request<{ user_id: number; department_ids: string[] }>(`${path}/bindings`, {
+  saveBindings: (userId: number, departmentIds: number[]) =>
+    request<{ user_id: number; department_ids: number[] }>(`${path}/bindings`, {
       method: "PUT",
       body: JSON.stringify({ user_id: userId, department_ids: departmentIds }),
     }),

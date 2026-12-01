@@ -29,7 +29,7 @@ import styles from "./index.module.less";
 
 interface Props {
   metricKey: string | null;
-  dept: string | null;
+  dept: number | null;
   dim: AmoebaDim;
   locale: string;
   onClose: () => void;
@@ -71,7 +71,7 @@ export default function MetricDrawer({
   const card = detail?.metric;
   const trend = (detail?.trend ?? []).map((p) => ({
     date: p.date.slice(5),
-    value: p.value ?? 0,
+    value: p.value,
   }));
   const maxValue = detail?.ranking?.[0]?.value ?? 1;
 

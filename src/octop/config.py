@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -28,6 +29,7 @@ _DATABASE_ENV_KEYS = (
     "OCTOP_DATABASE_HOST",
     "OCTOP_DATABASE_PORT",
     "OCTOP_DATABASE_NAME",
+    "OCTOP_DATABASE_SCHEMA",
     "OCTOP_DATABASE_USER",
     "OCTOP_DATABASE_PASSWORD",
 )
@@ -50,6 +52,15 @@ class DatabaseConfig:
     user: str = "octop"
     password: str | None = None
     url: str | None = None  # verbatim OCTOP_DATABASE_URL when set
+    schema: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.schema is not None and (
+            re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", self.schema) is None
+            or self.schema.startswith("pg_")
+            or self.schema == "information_schema"
+        ):
+            raise ValueError("database.schema must be a lowercase PostgreSQL schema name")
 
     @property
     def is_sqlite(self) -> bool:
@@ -73,6 +84,16 @@ class DatabaseConfig:
         user = quote_plus(self.user)
         auth = user if not self.password else f"{user}:{quote_plus(self.password)}"
         return f"postgresql://{auth}@{self.host}:{self.port}/{self.database}"
+
+    def postgresql_schema_conninfo(self) -> str:
+        conninfo = self.postgresql_conninfo()
+        if self.schema is None:
+            return conninfo
+
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+        options = conninfo_to_dict(conninfo).get("options", os.environ.get("PGOPTIONS", ""))
+        return make_conninfo(conninfo, options=f'{options} -c search_path="{self.schema}"'.strip())
 
 
 @dataclass(frozen=True)
@@ -369,6 +390,7 @@ def parse_database_config(merged: dict[str, Any]) -> DatabaseConfig:
         user=user,
         password=password,
         url=url,
+        schema=str(merged.get("schema") or "").strip() or None,
     )
 
 
@@ -386,6 +408,8 @@ def _apply_database_env(merged_db: dict[str, Any]) -> dict[str, Any]:
         out["port"] = _coerce_int("OCTOP_DATABASE_PORT", v, int(out.get("port", 5432)))
     if v := os.environ.get("OCTOP_DATABASE_NAME"):
         out["database"] = v
+    if v := os.environ.get("OCTOP_DATABASE_SCHEMA"):
+        out["schema"] = v
     if v := os.environ.get("OCTOP_DATABASE_USER"):
         out["user"] = v
     if v := os.environ.get("OCTOP_DATABASE_PASSWORD"):

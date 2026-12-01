@@ -2617,15 +2617,50 @@
   padding: 12px;
   border: 1px solid var(--fn-border-primary);
   border-radius: 8px;
+
+  // rc-tree also gives the dragged label the selected class. The row carries the actual selection.
+  :global(
+      .octop-tree-treenode:not(.octop-tree-treenode-selected)
+        > .octop-tree-node-selected
+    ) {
+    background-color: transparent;
+
+    &:hover {
+      background-color: var(--fn-fill-hover);
+    }
+  }
+
+  :global(.octop-tree-treenode-selected > .octop-tree-node-content-wrapper) {
+    box-shadow: inset 3px 0 var(--fn-row-selected-border);
+    font-weight: 600;
+  }
+}
+
+.departmentLevelIcon {
+  vertical-align: middle;
+}
+
+.departmentTree .jiaguanDepartment > :global(.octop-tree-node-content-wrapper) {
+  color: var(--fn-color-info);
+}
+
+.departmentAccountPicker {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+
+  > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
 }
 
 .departmentActions {
-  display: flex;
   flex-shrink: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
+  margin-top: 12px;
+}
+
+.departmentsPanel h3 {
   overflow-wrap: anywhere;
 }
 
@@ -2645,6 +2680,18 @@
 
 .departmentProfile {
   padding: 0 16px 16px;
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 8px;
+}
+
+.departmentWelcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
   border: 1px solid var(--fn-border-primary);
   border-radius: 8px;
 }

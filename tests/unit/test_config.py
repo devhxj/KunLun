@@ -176,6 +176,22 @@ def test_database_env_sqlite_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert resolved.as_posix().endswith("/tmp/octop-test.db")
 
 
+def test_postgresql_schema_options_do_not_change_the_base_dsn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from psycopg.conninfo import conninfo_to_dict
+
+    url = "postgresql://octop@db.example.com/hub_ai?options=-c%20statement_timeout%3D5000"
+    monkeypatch.setenv("OCTOP_DATABASE_URL", url)
+    monkeypatch.setenv("OCTOP_DATABASE_SCHEMA", "octop")
+    db = load_config(tmp_path / "config.json").database
+
+    assert db.postgresql_conninfo() == url
+    assert conninfo_to_dict(db.postgresql_schema_conninfo())["options"] == (
+        '-c statement_timeout=5000 -c search_path="octop"'
+    )
+
+
 def test_database_env_url_postgresql(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OCTOP_DATABASE_URL", "postgresql://alice:secret@db.example.com:5433/mydb")
     cfg = load_config(tmp_path / "config.json")

@@ -195,6 +195,7 @@ Each variable, when set, takes precedence over the matching key in
 | `OCTOP_DATABASE_HOST` | string | `127.0.0.1` | PostgreSQL host (when `driver=postgresql`) |
 | `OCTOP_DATABASE_PORT` | int | `5432` | PostgreSQL port |
 | `OCTOP_DATABASE_NAME` | string | `octop` | PostgreSQL database name |
+| `OCTOP_DATABASE_SCHEMA` | string | unset | Existing PostgreSQL schema for Octop control-plane and content tables |
 | `OCTOP_DATABASE_USER` | string | `octop` | PostgreSQL user |
 | `OCTOP_DATABASE_PASSWORD` | string | empty | PostgreSQL password (overrides file; prefer env in production) |
 | `OCTOP_ADMIN_USERNAME` | string | empty | Pre-fills the first-admin username in `octop init` |
@@ -228,6 +229,13 @@ originals are stored in that same database (`public.skill_package_files` and
 migrations; enable it with `deploy/docker/postgres/init-vector.sql` or
 `CREATE EXTENSION vector` before indexing knowledge. There is no sqlite→PostgreSQL
 content migration in this release — pick the driver at install time.
+
+On a shared database, create an application-owned schema first and set
+`database.schema` in `config.json` or `OCTOP_DATABASE_SCHEMA`. Octop uses that
+schema for its control-plane tables, skill-package files, and knowledge tables.
+System database backups and restores are limited to that schema. Agent memory
+has its own backend configuration and must be backed up separately if stored
+in a different PostgreSQL schema.
 
 ### Agent memory vs control plane
 

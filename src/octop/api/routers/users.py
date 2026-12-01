@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server, require_permission
+from octop.api.routers.departments import DepartmentId
 from octop.infra.auth.ldap.config import LDAP_KIND
 from octop.infra.auth.mfa import MfaService
 from octop.infra.errors import ErrorCode, OctopError
@@ -49,6 +50,10 @@ class UserCreateBody(BaseModel):
     )
     display_name: str | None = None
     email: str | None = Field(default=None, max_length=254)
+    department_ids: list[DepartmentId] = Field(
+        default_factory=list,
+        description="Direct department memberships to create. Only administrators can assign them.",
+    )
     permissions: list[str] = Field(default_factory=list)
     role_name: str | None = Field(default=None, max_length=64)
     workspace_root_dir: str | None = None
@@ -357,13 +362,15 @@ def _expert_template_id(body: UserCreateBody) -> str | None:
     return (body.expert_template_id or "").strip() or DEFAULT_EXPERT_ID
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, summary="Create a user with optional department memberships")
 async def create_user(
     body: UserCreateBody,
     request: Request,
     actor: Any = Depends(require_permission("users")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    if body.department_ids and not actor.is_admin:
+        raise OctopError(ErrorCode.FORBIDDEN, "admin required")
     template_id = _expert_template_id(body)
     role_id, template_name, template_perms, template_policies = _resolve_role_template(
         server, body.role
@@ -407,6 +414,7 @@ async def create_user(
         permissions=permissions,
         role_name=role_name,
         directory_provider_id=directory_provider_id,
+        department_ids=body.department_ids,
     )
     await server.user_manager.set_resource_policy(user.username, **policy_kwargs)
     if template_id is not None:

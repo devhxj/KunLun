@@ -37,3 +37,23 @@ def test_dump_postgres_can_exclude_chat_table_data(
     assert called.count("--exclude-table-data") == 2
     assert "sessions" in called
     assert "threads" in called
+
+
+def test_custom_schema_scopes_dump_and_restore(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(pg_dump, "_require_tool", lambda name: name)
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(pg_dump.subprocess, "run", fake_run)
+    archive = tmp_path / "backup.dump"
+    pg_dump.dump_postgres("test", archive, schema="octop", exclude_table_data=("threads",))
+    pg_dump.restore_postgres("test", archive, schema="octop")
+
+    dump, restore = calls
+    assert dump[dump.index("--schema") + 1] == "octop"
+    assert dump[dump.index("--exclude-table-data") + 1] == "octop.threads"
+    assert restore[restore.index("--schema") + 1] == "octop"
+    assert "--single-transaction" in restore

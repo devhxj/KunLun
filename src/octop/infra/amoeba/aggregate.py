@@ -18,6 +18,7 @@ from typing import cast
 
 from octop.infra.amoeba.builtin_metrics import BUILTIN_GROUP_LAYOUT, CORE_METRIC_KEYS
 from octop.infra.amoeba.formula import evaluate_formula, formula_dependencies
+from octop.infra.amoeba.live import BoardData
 from octop.infra.db.repos.amoeba import AmoebaMetricRow, AmoebaRepo
 from octop.infra.db.repos.departments import DepartmentRow
 
@@ -65,8 +66,8 @@ def _budget_period(asof: date, dim: str) -> str | None:
 
 
 def rolled_values(
-    repo: AmoebaRepo,
-    department_ids: list[str],
+    repo: BoardData,
+    department_ids: list[int],
     metrics: list[AmoebaMetricRow],
     date_from: str,
     date_to: str,
@@ -74,14 +75,14 @@ def rolled_values(
 ) -> dict[str, float | None]:
     """Absolute-value roll-up for one window: raw SUMs plus derived evaluation."""
     raw_keys = [m.metric_key for m in metrics if not m.formula]
-    values: dict[str, float | None] = dict.fromkeys(raw_keys, 0.0)
+    values: dict[str, float | None] = dict.fromkeys(raw_keys)
     values.update(_raw_window_values(repo, department_ids, metrics, date_from, date_to))
     return _resolve_derived(values, metrics, days)
 
 
 def _raw_window_values(
-    repo: AmoebaRepo,
-    department_ids: list[str],
+    repo: BoardData,
+    department_ids: list[int],
     metrics: list[AmoebaMetricRow],
     date_from: str,
     date_to: str,
@@ -122,8 +123,8 @@ def _resolve_derived(
 
 
 def _series_for_keys(
-    repo: AmoebaRepo,
-    department_ids: list[str],
+    repo: BoardData,
+    department_ids: list[int],
     metrics: list[AmoebaMetricRow],
     date_from: str,
     date_to: str,
@@ -135,14 +136,13 @@ def _series_for_keys(
     dates = sorted({d for per_metric in series.values() for d in per_metric})
     per_day: dict[str, dict[str, float | None]] = {}
     for d in dates:
-        day_values: dict[str, float | None] = dict.fromkeys(raw_keys, 0.0)
-        day_values.update({k: per.get(d, 0.0) for k, per in series.items()})
+        day_values: dict[str, float | None] = {k: series.get(k, {}).get(d) for k in raw_keys}
         per_day[d] = _resolve_derived(day_values, metrics, days=1)
     out: dict[str, list[dict[str, object]]] = {}
     for key in wanted:
         rows: list[dict[str, object]] = []
         for d in dates:
-            value = per_day[d].get(key, 0.0)
+            value = per_day[d].get(key)
             rows.append({"date": d, "value": value})
         out[key] = rows
     return out
@@ -186,9 +186,9 @@ def _card(
 
 
 def build_overview(
-    repo: AmoebaRepo,
+    repo: BoardData,
     *,
-    department_ids: list[str],
+    department_ids: list[int],
     metrics: list[AmoebaMetricRow],
     asof: date,
     dim: str,
@@ -281,11 +281,11 @@ def build_overview(
 
 
 def build_unit_comparison(
-    repo: AmoebaRepo,
+    repo: BoardData,
     *,
-    department_ids: list[str],
+    department_ids: list[int],
     departments: list[DepartmentRow],
-    department_id: str | None,
+    department_id: int | None,
     metrics: list[AmoebaMetricRow],
     asof: date,
     dim: str,
@@ -298,13 +298,10 @@ def build_unit_comparison(
         if key in definition and definition[key].enabled and definition[key].category != "hidden"
     ]
     closures = {key: _closure_for(definition[key], metrics) for key in keys}
-    raw_by_metric = {
-        key: {m.metric_key for m in closure if not m.formula} for key, closure in closures.items()
-    }
     needed = {m.metric_key for closure in closures.values() for m in closure}
     wanted = [m for m in metrics if m.metric_key in needed]
     scope = set(department_ids)
-    children: dict[str | None, list[str]] = {}
+    children: dict[int | None, list[int]] = {}
     names = {}
     for dept in departments:
         if dept.department_id in scope:
@@ -319,22 +316,19 @@ def build_unit_comparison(
     units = children.get(department_id, [])
     date_from, date_to, days = _window(asof, dim)
 
-    def row(unit: str, member_ids: list[str]) -> dict[str, object] | None:
+    def row(unit: int, member_ids: list[int]) -> dict[str, object] | None:
         raw = _raw_window_values(repo, member_ids, wanted, date_from, date_to)
         if not raw:
             return None
         values: dict[str, float | None] = dict.fromkeys(
-            (m.metric_key for m in wanted if not m.formula), 0.0
+            m.metric_key for m in wanted if not m.formula
         )
         values.update(raw)
         resolved = _resolve_derived(values, wanted, days)
         return {
             "department_id": unit,
             "name": names[unit],
-            "values": {
-                key: resolved.get(key) if not raw_by_metric[key].isdisjoint(raw) else None
-                for key in keys
-            },
+            "values": {key: resolved.get(key) for key in keys},
         }
 
     rows = []
@@ -354,9 +348,9 @@ def build_unit_comparison(
 
 
 def build_metric_detail(
-    repo: AmoebaRepo,
+    repo: BoardData,
     *,
-    department_ids: list[str],
+    department_ids: list[int],
     departments: list[DepartmentRow],
     metrics: list[AmoebaMetricRow],
     metric_key: str,
@@ -391,12 +385,12 @@ def build_metric_detail(
         # evaluate the formula per leaf (ratio metrics stay per-leaf correct).
         date_from, date_to, rank_days = _window(asof, dim)
         names = {d.department_id: d.name for d in departments}
-        ranked: list[tuple[str, str, float]] = []
+        ranked: list[tuple[int, str, float]] = []
         for dept in children:
             resolved = rolled_values(repo, [dept], wanted, date_from, date_to, rank_days)
             value = resolved.get(metric.metric_key)
             if value is not None:
-                ranked.append((dept, names.get(dept, dept), value))
+                ranked.append((dept, names.get(dept, str(dept)), value))
         ranked.sort(key=lambda r: r[2], reverse=True)
         ranking = [
             {"department_id": dept, "name": name, "value": val} for dept, name, val in ranked
@@ -424,9 +418,9 @@ def build_metric_detail(
 
 
 def build_leaf_wall(
-    repo: AmoebaRepo,
+    repo: BoardData,
     *,
-    department_ids: list[str],
+    department_ids: list[int],
     departments: list[DepartmentRow],
     metrics: list[AmoebaMetricRow],
     metric_key: str,
@@ -460,7 +454,7 @@ def build_leaf_wall(
                 value,
                 {
                     "department_id": leaf,
-                    "name": names.get(leaf, leaf),
+                    "name": names.get(leaf, str(leaf)),
                     "value": value,
                     "delta_pct": _delta(value, prev_values.get(metric.metric_key)),
                 },
@@ -494,7 +488,7 @@ def _closure_for(metric: AmoebaMetricRow, metrics: list[AmoebaMetricRow]) -> lis
     return list(seen.values())
 
 
-def _leaf_scope(departments: list[DepartmentRow], scope_ids: list[str]) -> list[str]:
+def _leaf_scope(departments: list[DepartmentRow], scope_ids: list[int]) -> list[int]:
     """Departments inside the scope that have no child department."""
     scope = set(scope_ids)
     parents = {d.parent_id for d in departments if d.parent_id in scope}

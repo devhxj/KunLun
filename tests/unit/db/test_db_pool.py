@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -12,6 +13,7 @@ import pytest
 
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
+from octop.infra.db.repos.departments import DepartmentRepo
 
 
 @pytest.fixture
@@ -41,6 +43,97 @@ def test_close_waits_for_in_flight_query(tmp_path: Path) -> None:
     assert result["row"] == 1
     with pytest.raises(sqlite3.ProgrammingError), pool.connect():
         pass
+
+
+def test_upgrade_department_integer_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from octop.infra.db import migrate
+
+    pool = SqlitePool(tmp_path / "octop.db")
+    try:
+        previous_migrations = [(v, path) for v, path in migrate._discover() if v <= 30]
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "_discover", lambda dialect: previous_migrations)
+            run_migrations(pool)
+        repo = DepartmentRepo(pool)
+        with pool.transaction() as conn:
+            conn.execute(
+                "INSERT INTO departments(id, department_id, parent_id, name, data_level) VALUES "
+                "(1, 'root', NULL, '湖北销售', 'province'), "
+                "(17, 'site', 'root', '赤壁桂皇站', 'station'), "
+                "(10001, 'overlap', 'site', '重叠编号', NULL), "
+                "(12000, 'deleted', NULL, 'Deleted', NULL)"
+            )
+            conn.execute("DELETE FROM departments WHERE department_id = 'deleted'")
+            conn.execute(
+                "INSERT INTO department_profiles(department_id, sort_order, details_json, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (
+                    "site",
+                    10,
+                    '{"site_code":"0011","area_name":"赤壁","amoeba_unit_key":"old-key"}',
+                    "2026-11-13T00:00:00+00:00",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO users(id, username, password_hash, role, created_at) "
+                "VALUES (7, 'alice', 'x', 'user', 1)"
+            )
+            conn.execute("INSERT INTO user_departments(user_id, department_id) VALUES (7, 'site')")
+            conn.execute(
+                "INSERT INTO amoeba_snapshots(department_id, stat_date, metric_key, value) "
+                "VALUES ('site', '2026-11-13', 'gas', 10)"
+            )
+            conn.execute(
+                "INSERT INTO amoeba_budgets(department_id, period, metric_key, value) "
+                "VALUES ('site', '2026-11', 'gas', 20)"
+            )
+
+        run_migrations(pool)
+        run_migrations(pool)
+        profile = repo.get_profile(10017)
+        assert profile is not None
+        row, details = profile
+        assert (row.department_id, row.parent_id, row.name) == (10017, 10001, "赤壁桂皇站")
+        assert row.is_jiaguan is False
+        assert details.sort_order == 10
+        assert details.id_path == "[10001]/[10017]/"
+        assert details.name_path == "[湖北销售]/[赤壁桂皇站]/"
+        assert details.data_level == "station"
+        overlap = repo.get_profile(20001)
+        assert overlap is not None and overlap[1].id_path == "[10001]/[10017]/[20001]/"
+        with pool.connect() as conn:
+            assert "department_id" not in {
+                r["name"] for r in conn.execute("PRAGMA table_info(departments)")
+            }
+            assert tuple(
+                conn.execute(
+                    "SELECT site_code, area_name FROM departments WHERE id = 10017"
+                ).fetchone()
+            ) == ("0011", "赤壁")
+            assert json.loads(
+                conn.execute(
+                    "SELECT details_json FROM department_profiles WHERE department_id = 10017"
+                ).fetchone()[0]
+            ) == {"amoeba_unit_key": "old-key"}
+            for table, field, expected in (
+                ("user_departments", "user_id", 7),
+                ("amoeba_snapshots", "value", 10),
+                ("amoeba_budgets", "value", 20),
+            ):
+                assert tuple(
+                    conn.execute(f"SELECT department_id, {field} FROM {table}").fetchone()
+                ) == (10017, expected)
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        created = repo.create("新站", 10001)
+        assert created is not None and created.department_id == 22001
+        assert repo.set_data_level(20001, "terminal")
+        terminal = repo.get_profile(20001)
+        assert terminal is not None
+        assert (terminal[0].parent_id, terminal[0].data_level) == (10017, "terminal")
+        with pytest.raises(sqlite3.IntegrityError), pool.transaction() as conn:
+            conn.execute("UPDATE departments SET data_level = 'office'")
+    finally:
+        pool.close()
 
 
 def test_db_pool_creates_file(tmp_path: Path):
@@ -146,7 +239,7 @@ def test_run_migrations_idempotent(db: SqlitePool):
         sso_indexes = {
             r["name"] for r in conn.execute("PRAGMA index_list(sso_providers)").fetchall()
         }
-    assert v == 29
+    assert v == 34
     assert "login_failed_count" in cols
     assert "login_locked_until" in cols
     assert {"mfa_version", "mfa_failed_count", "mfa_locked_until", "password_version"}.issubset(
@@ -282,7 +375,7 @@ def test_migration_002_idempotent_when_column_already_present(tmp_path: Path) ->
     with pool.connect() as conn:
         v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         cron_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cron_jobs)").fetchall()}
-    assert v == 29
+    assert v == 34
     assert "mcp_servers" in cron_cols
     assert "skill_packages" in {
         r["name"]
@@ -426,7 +519,7 @@ def test_stuck_version_6_without_permissions_column_is_repaired(tmp_path: Path) 
     with pool.connect() as conn:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
         version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
-    assert version == 29
+    assert version == 34
     assert "permissions" in cols
 
 
@@ -451,7 +544,7 @@ def test_schema_v10_without_projection_tables_is_repaired(tmp_path: Path) -> Non
         }
         kb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
         cron_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cron_jobs)").fetchall()}
-    assert version == 29
+    assert version == 34
     assert {"thread_messages", "thread_history_projection", "trajectory_events"}.issubset(
         table_names
     )
@@ -486,7 +579,7 @@ def test_ahead_of_max_schema_version_clamps_to_max(tmp_path: Path) -> None:
             r["name"]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
-    assert version == 29
+    assert version == 34
     assert "skill_package_id" in pkg_cols
     assert "published_expert_id" in pub_cols
     assert "user_invites" in invite_tables
@@ -580,7 +673,7 @@ def test_pre_squash_schema_version_clamped_and_knowledge_tables_filled(
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-    assert version == 29
+    assert version == 34
     assert "permissions" in user_cols
     assert {
         "published_experts",
@@ -786,7 +879,7 @@ def test_v14_to_v15_adds_sso_provider_kind_without_rebuilding(tmp_path: Path) ->
         bound = conn.execute(
             "SELECT sso_provider_id FROM users WHERE username = 'sso-admin'"
         ).fetchone()[0]
-    assert version == 29
+    assert version == 34
     assert int(row["id"]) == int(provider_id)
     assert row["kind"] == "oidc"
     assert row["extra"] == "{}"

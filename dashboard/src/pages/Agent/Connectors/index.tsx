@@ -14,6 +14,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Settings2,
   Sparkles,
   Wrench,
 } from "lucide-react";
@@ -56,6 +57,7 @@ import {
   type ConnectorInstanceDetail,
   type FeishuUserAuthStartResult,
 } from "../../../api/modules/connectors";
+import AmoebaAdminModal from "../../Amoeba/AdminModal";
 import { ConnectorCard } from "./ConnectorCard";
 import { AgentlyAuth } from "./AgentlyAuth";
 import { ConnectorInstanceCard } from "./ConnectorInstanceCard";
@@ -882,7 +884,7 @@ function ConnectorConfigDrawer({
         message.warning(
           t(
             "connectors.weknoraNotFound",
-            "未在 OCTOP 主机的 127.0.0.1:8080 检测到 WeKnora",
+            "未在昆仑主机的 127.0.0.1:8080 检测到 WeKnora",
           ),
         );
         return;
@@ -1580,7 +1582,7 @@ function ConnectorConfigDrawer({
                 {cliInfo.error ??
                   t(
                     "connectors.cliMissingHint",
-                    "主机尚未安装 CLI。可点击「安装 CLI」，或在 Octop 主机终端手动执行下方命令。",
+                    "主机尚未安装 CLI。可点击「安装 CLI」，或在昆仑主机终端手动执行下方命令。",
                   )}
               </div>
             )}
@@ -2372,6 +2374,7 @@ export default function ConnectorsPage() {
   );
   const [drawerInstance, setDrawerInstance] =
     useState<ConnectorInstance | null>(null);
+  const [amoebaAdminOpen, setAmoebaAdminOpen] = useState(false);
   const [customFocusServerName, setCustomFocusServerName] = useState<
     string | null
   >(null);
@@ -2389,6 +2392,8 @@ export default function ConnectorsPage() {
   )
     ? activeTab
     : visibleConnectorTabs[0]?.key ?? "enabled";
+  const canManageAmoeba =
+    user?.role === "admin" && resolvedConnectorTab === "custom";
   const [audience, setAudience] = useState<ResourceAudience>("all");
   const visibleInstances = useMemo(
     () =>
@@ -2532,6 +2537,16 @@ export default function ConnectorsPage() {
     <PageShell.Tabbed
       title={t("pageShell.connectors.title")}
       subtitle={t("pageShell.connectors.subtitle")}
+      actions={
+        canManageAmoeba && (
+          <Button
+            icon={<Settings2 size={14} />}
+            onClick={() => setAmoebaAdminOpen(true)}
+          >
+            {t("amoeba.admin.title")}
+          </Button>
+        )
+      }
       tabBar={
         <TabBar
           tabs={visibleConnectorTabs}
@@ -2696,6 +2711,12 @@ export default function ConnectorsPage() {
         </>
       )}
 
+      {canManageAmoeba && (
+        <AmoebaAdminModal
+          open={amoebaAdminOpen}
+          onClose={() => setAmoebaAdminOpen(false)}
+        />
+      )}
       <ConnectorConfigDrawer
         open={drawerEntry !== null}
         entry={drawerEntry}

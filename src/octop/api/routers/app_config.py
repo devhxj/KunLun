@@ -20,6 +20,9 @@ class DatabaseConfigBody(BaseModel):
     host: str = "127.0.0.1"
     port: int = 5432
     database: str = "octop"
+    database_schema: str | None = Field(
+        default=None, alias="schema", description="Existing PostgreSQL schema for Octop tables."
+    )
     user: str = "octop"
     password: str | None = Field(
         default=None,
@@ -114,7 +117,7 @@ async def put_app_config(
 
     The running process keeps its current settings until it is restarted.
     """
-    save_structured_config(server.paths.config, body.model_dump())
+    save_structured_config(server.paths.config, body.model_dump(by_alias=True))
     return _view(server)
 
 

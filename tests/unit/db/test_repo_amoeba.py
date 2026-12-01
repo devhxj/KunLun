@@ -38,7 +38,7 @@ def test_migrate_v28_metric_aggregation(tmp_path: Path, already_has_agg: bool) -
     run_migrations(db)
 
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 29
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 34
     assert {row.metric_key: row.agg for row in AmoebaRepo(db).list_metrics()} == {
         "invcost": "last",
         "custom": "last" if already_has_agg else "sum",
@@ -134,7 +134,7 @@ def test_user_department_binding_scopes(tmp_path: Path) -> None:
 
     # Replace semantics + unknown department rejected.
     assert amoeba.set_user_departments(user_id, []) == []
-    assert amoeba.set_user_departments(user_id, ["missing"]) is None
+    assert amoeba.set_user_departments(user_id, [2147483647]) is None
     assert amoeba.user_department_ids(user_id) == []
 
 

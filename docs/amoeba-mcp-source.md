@@ -1,174 +1,52 @@
-# Amoeba board MCP data source — interface standard
+# 阿米巴数据 MCP
 
-The amoeba board pulls its facts from an external **MCP server** (streamable
-HTTP transport, `Authorization: Bearer <token>`). Octop owns the metric
-catalog, the aggregation calibre and the presentation layer; the source only
-serves **leaf-unit detail rows**. This document is the contract a conforming
-source must implement.
+三级看板在请求概览、指标明细、站点对比或经营分析时，通过 Streamable HTTP MCP 查询 `hub_ai`。看板用当前用户可见部门的 `site_code` 取数，按现有组织树汇总。MCP 返回站点日实绩，Octop 在请求内计算派生项。
 
-Configuration lives in **Amoeba board → 看板管理 → MCP 数据源**
-(`PUT /api/amoeba/source`): `url`, `token`, `sync_days` (history window,
-default 400 days), `auto_sync` + `sync_schedule` (cron, default `0 3 * * *`).
-`POST /api/amoeba/source/test` probes connectivity and tool availability;
-`POST /api/amoeba/sync` runs a sync immediately.
+## 启动与连接
 
-## Tools
+为本机进程设置 `AMOEBA_POSTGRES_DSN` 和 `AMOEBA_MCP_TOKEN`。前者使用基于 PostgreSQL 的连接字符串，例如 `host=db.example.com port=5432 dbname=hub_ai user=amoeba_reader`，密码可通过 `PGPASSFILE` 或进程环境提供。后者是独立的 MCP Bearer 令牌。
 
-| Tool | Required | Purpose |
-|------|----------|---------|
-| `amoeba_units` | ✔ | Organization tree |
-| `amoeba_metrics_data` | ✔ | Daily per-unit raw metric rows |
-| `amoeba_budgets` | ✔ | Per-period budget rows |
-| `amoeba_meta` | ✖ | Data freshness (`asof`) and source name |
-| `amoeba_employees` | ✖ | Per-unit employee pay ranking (reserved) |
+```powershell
+uv run python scripts/amoeba_pg_server.py
+```
 
-All tools respond with a single JSON **text content block**. Errors follow the
-MCP protocol (`isError: true`); Octop maps any failure to
-`AMOEBA_SYNC_FAILED`.
+默认监听 `http://127.0.0.1:8765/mcp`。管理员在 **连接器 → 自定义连接器 → 看板管理 → MCP 数据源** 设置地址和令牌，测试连接后保存。查看其他组织时，以 Octop 的部门权限及站点编码为准。
 
-### `amoeba_units`
+## 工具
 
-No arguments.
+| 工具 | 用途 |
+| --- | --- |
+| `amoeba_meta` | 查询数据源和已接入实绩的最早、最晚营业日 |
+| `amoeba_units` | 按站名、城市或编码搜索站点，也支持无参数列出全部 |
+| `amoeba_metrics_catalog` | 查询已接入的指标键、单位、定义和汇总方式 |
+| `amoeba_metrics_data` | 按站点、营业日返回日实绩 |
+| `amoeba_metric_totals` | 按站点和日期区间汇总，并返回有实绩的站点数和营业日数 |
+| `amoeba_board_data` | 看板批量直查接口，一次返回日实绩、最新营业日和可用预算 |
+| `amoeba_budgets` | 查询月度或年度预算，当前返回空结果 |
+
+AI 查询经营数据时，可以先查目录和数据日期，再用站点搜索获取编码。比较多站点或多日用 `amoeba_metric_totals`，查看日明细用 `amoeba_metrics_data`。这两个工具接受相同的参数。
+
+数据分析专家可在自定义连接器中配置同一 MCP 地址及 Bearer 令牌。生成个人静态看板时，把查询范围、营业日期、单位和空缺状态写进自包含的 HTML 文件，再通过「我的看板」上传。HTML 内只保存本次查询结果，令牌仅由连接器保管。MCP 服务以令牌授权，使用专家的连接器应由有权访问该数据的账户配置。
 
 ```json
 {
-  "units": [
-    { "unit_key": "HB", "name": "湖北销售分公司", "parent_key": null },
-    { "unit_key": "HB-WH", "name": "武汉城区阿米巴", "parent_key": "HB" },
-    { "unit_key": "HB-WH-XC", "name": "雄楚大道站", "parent_key": "HB-WH" }
-  ]
+  "unit_keys": ["从 amoeba_units 取得的站点编码"],
+  "metric_keys": ["gas", "die"],
+  "date_from": "2026-10-28",
+  "date_to": "2026-11-02"
 }
 ```
 
-- `unit_key`: stable string id in the source system.
-- `parent_key`: `null` for roots. The tree may be any depth; **fact rows are
-  expected on leaf units** (see Calibre).
-- Unit alignment: Octop stores the binding as `amoeba_unit_key` inside the
-  matched department's profile. Matching order: existing binding → unique name
-  match → create the department (under its mapped parent). After the first
-  sync the departments tree and the board scope are one and the same.
+日期使用 `YYYY-MM-DD`，包含起止两天。实绩粒度为 `unit_key + date + metric_key`。`unsupported_metric_keys` 表示源库当前未映射的指标，`no_data_metric_keys` 表示这次查询范围内没有记录的已接入指标。有记录的实测零以数值 `0` 返回。查询结果中的单位来自同一份指标目录。
 
-### `amoeba_metrics_data`
+## 已接入口径
 
-```json
-{
-  "unit_keys": ["HB-WH-XC", "HB-WH-LY"],
-  "metric_keys": ["gas", "die", "kwh", "rev"],
-  "date_from": "2025-10-13",
-  "date_to": "2026-11-13"
-}
-```
+| 指标键 | 单位 | hub_ai 字段 |
+| --- | --- | --- |
+| `gas`、`die` | 吨 | `s3_oil_sales_daily_gun_out.sale_qty_ton`，按汽油和柴油分类 |
+| `lng` | 吨 | `s3_gas_sales_daily.sales_qty`，只取 LNG 的千克记录，除以 1,000 |
+| `oilcust`、`noncust` | 人 | `s3_customer_count_by_period.oil_customers`、`nonoil_customers` |
+| `rev`、`nonoilgp` | 元 | `s3_nonoil_inventory_sum.income`、`gross_profit` |
+| `invcost` | 元 | `s3_nonoil_inventory_sum.end_inv_amt`，区间内取各站最新快照后相加 |
 
-Response:
-
-```json
-{
-  "rows": [
-    { "unit_key": "HB-WH-XC", "date": "2026-11-11", "metric_key": "gas", "value": 210.565 },
-    { "unit_key": "HB-WH-XC", "date": "2026-11-11", "metric_key": "die", "value": 122.823 }
-  ]
-}
-```
-
-- One row per `(unit_key, date, metric_key)`; a repeated row in a later sync
-  **overwrites** the stored value (upsert semantics).
-- `value` is a JSON number. Money in **yuan**, volumes in the unit declared by
-  the metric catalog (吨 / kWh / 人 / 次 …).
-- Rows may be paginated/limited by the server as long as one date window can
-  be fetched with repeated calls; Octop treats a short response as complete
-  for the window requested.
-- Rows whose `unit_key` is not in `amoeba_units` are dropped and counted as
-  `skipped_rows`.
-
-### `amoeba_budgets`
-
-```json
-{
-  "unit_keys": ["HB-WH-XC"],
-  "metric_keys": ["gas", "oil"],
-  "periods": ["2026-11", "2026"]
-}
-```
-
-Response:
-
-```json
-{
-  "rows": [
-    { "unit_key": "HB-WH-XC", "period": "2026-11", "metric_key": "gas", "value": 6000 }
-  ]
-}
-```
-
-- `period` is `YYYY-MM` (monthly budget) or `YYYY` (yearly budget).
-- Budgets are absolute values in the metric's unit, per leaf unit. Octop sums
-  them up the tree the same way as facts.
-
-### `amoeba_meta` (optional)
-
-No arguments. `{ "asof": "2026-11-11", "source_name": "ERP-x" }`. When absent,
-Octop derives `asof` from the newest synced snapshot date.
-
-### `amoeba_employees` (optional, reserved)
-
-`{ "unit_keys": [...], "date": "2026-11-11" }` →
-`{ "rows": [{ "unit_key": "...", "name": "周伟", "value": 11200 }] }` — the
-per-employee pay ranking. Reserved for the pay band; not yet rendered.
-
-## Metric keys
-
-The builtin gas-station template (38 raw keys) is seeded by Octop on first
-sync; the source only needs to serve the keys that exist in its data. The
-current raw key list (see `src/octop/infra/amoeba/builtin_metrics.py`) covers:
-sales (`gas`, `die`, `lng`, `cng`, `kwh`), revenue (`rev`), gross profits
-(`gasgp`, `nonoilgp`, `nggp`, `chggp`), expenses (`exp`, `tax`, `pay`),
-charging (`chgrev`, `chgloss`, `chgchan`, `chgguns`), operations (`guns`,
-`guntimes`, `oilcust`, `noncust`, `lossvol`, `invcost`, `excard`, `dcard`,
-`deadsku`) and 14 discount components (`d1g` … `d9d`). Derived metrics
-(`oil`, `dis`, `chgfee`, `invdays`, …) are computed on the Octop side — the
-source never sends them.
-
-Custom metrics can be added at runtime (`POST /api/amoeba/metrics`) with an
-arithmetic formula over existing keys.
-
-## Calibre (computed on the Octop side)
-
-- **Roll-up**: facts belong on leaf units. Flow metrics (`agg: sum`) add
-  values across dates and units. Snapshot metrics (`agg: last`), such as
-  inventory value and fuel gun counts, take each leaf unit's latest value
-  within the window and then sum those values across the subtree.
-- **Ratios recomputed after roll-up** — per-unit ratio metrics are never
-  averaged across units.
-- **Dimensions**: `d` = the as-of day (compares to the previous day), `m` =
-  month-to-date (compares to the period budget), `y` = year-to-date (compares
-  to the same span last year).
-- Formulas may reference the in-progress day count via `{{days}}`
-  (e.g. `gunvol = oil/(guns*{{days}})`).
-
-## Minimal reference server
-
-```python
-# pip install "mcp[cli]"
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("amoeba-source")
-
-@mcp.tool()
-def amoeba_units() -> dict:
-    return {"units": [{"unit_key": "U1", "name": "一站", "parent_key": None}]}
-
-@mcp.tool()
-def amoeba_metrics_data(unit_keys: list[str], metric_keys: list[str],
-                        date_from: str, date_to: str) -> dict:
-    return {"rows": [...]}          # your detail rows
-
-@mcp.tool()
-def amoeba_budgets(unit_keys: list[str], metric_keys: list[str],
-                   periods: list[str]) -> dict:
-    return {"rows": [...]}
-
-mcp.run(transport="streamable-http")  # serves /mcp
-```
-
-Point the board at the resulting URL (e.g. `http://host:8000/mcp`), set the
-bearer token, hit **Test**, then **Sync now**.
+完整表结构可向业务数据维护方查阅 `hub_ai` 数据字典。流量类指标按站点和日期累加。比率在 Octop 汇总完分子和分母后计算。利润、折扣、充电、CNG、预算等当前缺少取数条件，相关卡片留空。

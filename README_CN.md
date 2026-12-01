@@ -565,7 +565,7 @@ cd dashboard && npx tsc -b
 
 ## 📋 更新日志
 
-昆仑阿米巴看板在同一页展示关键数据速览、日／月／年指标、经营趋势和排名，可用右侧指标导航跳到各区块。通过本地 MCP 桩，可为现有湖北分公司生成带标识的模拟数据并查看全省汇总。
+昆仑三级看板通过阿米巴 MCP 实时查询经营实绩，可在右上角切换当前账号可见的加管机构。[MCP 数据源](docs/amoeba-mcp-source.md)在连接器中配置。PostgreSQL 部署支持为昆仑指定独立的 schema。
 
 详见 [CHANGELOG.md](CHANGELOG.md)。
 
