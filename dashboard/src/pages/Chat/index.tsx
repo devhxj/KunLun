@@ -72,6 +72,7 @@ import { useSkills } from "../Agent/Skills/useSkills";
 import { useChatSubagents } from "./hooks/useChatSubagents";
 import {
   useAgent,
+  FixedAgentProvider,
   selectEnabledExperts,
   projectChatAgentOption,
 } from "../../context/AgentContext";
@@ -123,15 +124,38 @@ export default function ChatPage() {
   return <ChatPageInner />;
 }
 
-function ChatPageInner() {
+interface BoardEmbeddedChatProps {
+  agentId: string;
+  threadId?: string | null;
+  onThreadChange: (id: string | null) => void;
+  prepareSend?: (threadId: string, text: string) => Promise<string>;
+  onTurnFinished?: () => void;
+  onBoardVersionSubmitted?: (id: string, path?: string) => void;
+  additionalFilePaths?: string[];
+}
+
+export function BoardEmbeddedChat(props: BoardEmbeddedChatProps) {
+  return (
+    <FixedAgentProvider agentId={props.agentId}>
+      <ChatPageInner key={props.agentId} embedded={props} />
+    </FixedAgentProvider>
+  );
+}
+
+function ChatPageInner({
+  embedded,
+}: { embedded?: BoardEmbeddedChatProps } = {}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   prefetchVoiceConfig();
-  const { agentId: routeAgentId, threadId } = useParams<{
+  const route = useParams<{
     agentId?: string;
     threadId?: string;
   }>();
+  const routeAgentId = embedded ? embedded.agentId : route.agentId;
+  const threadId = embedded ? embedded.threadId ?? undefined : route.threadId;
+  const isEmbedded = Boolean(embedded);
   usePluginToolUis({
     agentId: routeAgentId ?? null,
     threadId: threadId ?? null,
@@ -139,7 +163,7 @@ function ChatPageInner() {
   const isMobile = useIsMobile();
   const user = useCurrentUser();
   const { layoutMode } = useLayoutMode();
-  const isMinimalLayout = layoutMode === "minimal";
+  const isMinimalLayout = !isEmbedded && layoutMode === "minimal";
   const canTerminal = userCan(user, "terminal");
   const canConfigureModels = navAllowed(user, "models");
   const chatHistoryRail = useChatHistoryRail();
@@ -163,9 +187,11 @@ function ChatPageInner() {
   // re-renders would cause ChatInput to receive a new initialText prop and
   // potentially overwrite text the user is already editing.
   const prefillInputRef = useRef(
-    chatStore.consumePendingPrefillText() ||
-      ((location.state as { prefillInput?: string } | null)?.prefillInput ??
-        ""),
+    isEmbedded
+      ? ""
+      : chatStore.consumePendingPrefillText() ||
+          ((location.state as { prefillInput?: string } | null)?.prefillInput ??
+            ""),
   );
   // Imperative handle to push a new prefill into the already-mounted ChatInput.
   const chatInputRef = useRef<ChatInputHandle | null>(null);
@@ -184,6 +210,7 @@ function ChatPageInner() {
   // user navigated here again from another page), push it imperatively so we
   // never trigger a parent re-render that could disrupt the user's editing.
   useEffect(() => {
+    if (isEmbedded) return;
     const pending = chatStore.consumePendingPrefillText();
     const val =
       pending ||
@@ -194,7 +221,7 @@ function ChatPageInner() {
       chatInputRef.current?.setPrefillText(val);
       navigate(location.pathname, { replace: true, state: {} });
     }
-  }, [location.state, location.pathname, navigate]);
+  }, [isEmbedded, location.state, location.pathname, navigate]);
 
   const activeThreadId = threadId || null;
 
@@ -301,7 +328,7 @@ function ChatPageInner() {
     loadMoreSessions,
     fetchAllSessions,
     ensureThreadInList,
-  } = useSessions(resolvedAgentId ?? null);
+  } = useSessions(resolvedAgentId ?? null, !isEmbedded);
 
   const handleLoadMoreSessions = useCallback(() => {
     void loadMoreSessions(activeThreadId ?? undefined);
@@ -312,10 +339,10 @@ function ChatPageInner() {
   }, [fetchAllSessions, activeThreadId]);
 
   useEffect(() => {
-    if (routeAgentId && routeAgentId !== activeAgentId) {
+    if (!isEmbedded && routeAgentId && routeAgentId !== activeAgentId) {
       setActiveAgent(routeAgentId);
     }
-  }, [routeAgentId, activeAgentId, setActiveAgent]);
+  }, [isEmbedded, routeAgentId, activeAgentId, setActiveAgent]);
 
   // Agent profile is agent-scoped — close when switching between two agents.
   const prevProfileAgentRef = useRef(resolvedAgentId);
@@ -330,6 +357,7 @@ function ChatPageInner() {
     setTrajectoryDrawerOpen(false);
   }, [resolvedAgentId]);
 
+  const onBoardTurnFinished = embedded?.onTurnFinished;
   // Weak stream resume may skip intermediate tokens — hint once after rebind.
   useEffect(() => {
     return chatStore.onStreamEvent((event) => {
@@ -344,9 +372,10 @@ function ChatPageInner() {
       if (event.sessionId !== key || !resolvedAgentId || key === "__empty__") {
         return;
       }
+      onBoardTurnFinished?.();
       void fetchAndSyncSessionArtifacts(resolvedAgentId, key);
     });
-  }, [activeThreadId, resolvedAgentId, t]);
+  }, [activeThreadId, resolvedAgentId, t, onBoardTurnFinished]);
 
   // Refresh thread artifacts after file-producing tools finish (mid-turn updates).
   useEffect(() => {
@@ -385,7 +414,12 @@ function ChatPageInner() {
     retryHistory,
     clearMessages,
     resumeHitl,
-  } = useChat(activeThreadId, resolvedAgentId, isTeamChat);
+  } = useChat(
+    activeThreadId,
+    resolvedAgentId,
+    isTeamChat,
+    isEmbedded ? "__board_empty__" : undefined,
+  );
 
   const hasPendingHitlPause = useMemo(
     () => hasPendingHitl(messages),
@@ -440,7 +474,7 @@ function ChatPageInner() {
     focusToolUiTab,
     closeTab: closeDockTab,
     setActiveTab: setDockActiveTab,
-  } = useChatDockPanel(isMobile, resolvedAgentId);
+  } = useChatDockPanel(isMobile || isEmbedded, resolvedAgentId, !isEmbedded);
 
   const chromeCheckInFlightRef = useRef(false);
   const bridgeConnectionId =
@@ -542,12 +576,13 @@ function ChatPageInner() {
   );
 
   useEffect(() => {
+    if (isEmbedded) return;
     setPluginUiDockHandlers({
       openSidePanel: openToolUiTab,
       closeSidePanel: closeToolUiPanel,
     });
     return () => setPluginUiDockHandlers({});
-  }, [openToolUiTab, closeToolUiPanel]);
+  }, [isEmbedded, openToolUiTab, closeToolUiPanel]);
 
   const composerSession = useMemo(
     () => sessions.find((session) => session.id === activeThreadId) ?? null,
@@ -566,10 +601,19 @@ function ChatPageInner() {
       ...(item.agent_id ? { agentId: item.agent_id } : {}),
     }));
     return listDockFilePathsForTree(
-      [...fromThread, ...fromTabs],
+      [
+        ...fromThread,
+        ...fromTabs,
+        ...(embedded?.additionalFilePaths ?? []).map((path) => ({ path })),
+      ],
       resolvedAgentId,
     );
-  }, [openTabs, resolvedAgentId, composerSession?.artifacts]);
+  }, [
+    openTabs,
+    resolvedAgentId,
+    composerSession?.artifacts,
+    embedded?.additionalFilePaths,
+  ]);
 
   const dockAgentNameById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -668,6 +712,7 @@ function ChatPageInner() {
   });
 
   const { resetNavForAgentSwitch, markInitialNavDone } = useChatNavigation({
+    embedded: isEmbedded,
     routeAgentId,
     threadId,
     resolvedAgentId,
@@ -737,7 +782,23 @@ function ChatPageInner() {
     ],
   );
 
+  const [preparingSend, setPreparingSend] = useState(false);
   const { handleSend } = useChatSend({
+    embedded: embedded && {
+      prepareSend: embedded.prepareSend,
+      onThreadChange: embedded.onThreadChange,
+      onPreparing: setPreparingSend,
+      onSendError: (error, text) => {
+        antMessage.error(
+          apiErrorMessage(
+            error,
+            t("common.requestFailed", "Request failed"),
+            t,
+          ),
+        );
+        chatInputRef.current?.setPrefillText(text);
+      },
+    },
     resolvedAgentId,
     activeThreadId,
     selectedModel,
@@ -1455,12 +1516,13 @@ function ChatPageInner() {
         closeToolUiPanel={closeToolUiPanel}
         focusToolUiPanel={focusToolUiTab}
       >
-        {chatHistoryRail
+        {!isEmbedded && chatHistoryRail
           ? createPortal(chatSidebarPanel, chatHistoryRail)
           : null}
         <div
           className={cx(
             styles.chatPage,
+            isEmbedded && styles.embeddedChat,
             dockIsResizing && styles.panelResizeActive,
             dockOpen && dockMode === "bottom" && styles.chatPageWithBottomDock,
             dockOpen &&
@@ -1477,7 +1539,18 @@ function ChatPageInner() {
             )}
           >
             {/* Mobile toolbar — session list + optional title + agent profile */}
-            {isMobile && (
+            {isEmbedded && panelFilePaths.length > 0 && (
+              <div className={styles.embeddedTools}>
+                <Button
+                  size="small"
+                  icon={<FilePen size={14} />}
+                  onClick={() => openFileList()}
+                >
+                  {t("chat.modifiedFiles", { count: panelFilePaths.length })}
+                </Button>
+              </div>
+            )}
+            {!isEmbedded && isMobile && (
               <div className={styles.mobileToolbar}>
                 <button
                   className={styles.menuBtn}
@@ -1560,7 +1633,8 @@ function ChatPageInner() {
               </div>
             )}
 
-            {!isMobile &&
+            {!isEmbedded &&
+              !isMobile &&
               (activeSession && activeSessionTitle ? (
                 <ChatTitleBar
                   session={activeSession}
@@ -1632,7 +1706,7 @@ function ChatPageInner() {
                 <WelcomeScreen
                   agentName={activeAgent?.name ?? null}
                   welcomeSuffix={welcomeSuffix}
-                  quickCards={expertQuickCards}
+                  quickCards={isEmbedded ? [] : expertQuickCards}
                   onPromptClick={handlePromptClick}
                   hideMascot={isStreaming || liveSpeakers.length > 0}
                   isTeam={isTeamChat}
@@ -1640,7 +1714,11 @@ function ChatPageInner() {
               ) : (
                 <>
                   <ChatAgentProfileProvider
-                    canOpen={Boolean(resolvedAgentId) && !sharedExpertViewer}
+                    canOpen={
+                      !isEmbedded &&
+                      Boolean(resolvedAgentId) &&
+                      !sharedExpertViewer
+                    }
                     onOpen={(agentId) => {
                       setProfileAgentId(
                         agentId && agentId !== resolvedAgentId ? agentId : null,
@@ -1665,9 +1743,13 @@ function ChatPageInner() {
                       sessionKey={activeThreadId ?? undefined}
                       onRegenerate={handleRegenerate}
                       onDisableStreamUsage={handleDisableStreamUsage}
-                      onEditUserMessage={handleEditUserMessage}
+                      onEditUserMessage={
+                        isEmbedded ? undefined : handleEditUserMessage
+                      }
                       onWithdrawSteer={handleWithdrawSteer}
-                      onForkAssistantMessage={handleForkAssistantMessage}
+                      onForkAssistantMessage={
+                        isEmbedded ? undefined : handleForkAssistantMessage
+                      }
                       forkDisabled={forkDisabled}
                       forkDisabledHint={forkDisabledHint}
                       onAcpPermissionSelect={handleAcpPermissionSelect}
@@ -1683,7 +1765,8 @@ function ChatPageInner() {
               )}
             </div>
 
-            {!isMobile &&
+            {!isEmbedded &&
+              !isMobile &&
               !dockOpen &&
               !agentProfileOpen &&
               !trajectoryDrawerOpen && (
@@ -1952,11 +2035,14 @@ function ChatPageInner() {
               onReclaimQueued={reclaimQueued}
               onSteerQueued={handleSteerQueued}
               onCancel={cancelStream}
-              onNewChat={handleNewChat}
+              onNewChat={
+                embedded ? () => embedded.onThreadChange(null) : handleNewChat
+              }
               isStreaming={isStreaming}
               holdSend={membersStillTalking}
               isTeam={isTeamChat}
               disabled={
+                preparingSend ||
                 !agentChatReady ||
                 noAgents ||
                 memoryMaintBlocking ||
@@ -2002,7 +2088,11 @@ function ChatPageInner() {
               availableSkills={isTeamChat ? undefined : chatSkills}
               availableAgents={chatAgentOptions}
               availableExperts={
-                isTeamChat ? teamExpertOptions : chatAgentOptionsPickable
+                isEmbedded
+                  ? []
+                  : isTeamChat
+                  ? teamExpertOptions
+                  : chatAgentOptionsPickable
               }
               availableSubagents={isTeamChat ? undefined : chatSubagents}
               agentId={resolvedAgentId}
@@ -2016,7 +2106,7 @@ function ChatPageInner() {
           </div>
 
           <ChatDockPanels
-            isMobile={isMobile}
+            isMobile={isMobile || isEmbedded}
             dockOpen={dockOpen}
             dockMode={dockMode}
             isResizing={dockIsResizing}
@@ -2037,6 +2127,7 @@ function ChatPageInner() {
             onClose={handleDockClose}
             onResizeStart={dockHandleResizeStart}
             addTab={dockAddTab}
+            onBoardVersionSubmitted={embedded?.onBoardVersionSubmitted}
           />
 
           {!sharedExpertViewer && (

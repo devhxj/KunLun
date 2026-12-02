@@ -65,7 +65,10 @@ export function SkillsetFromHubDrawer({
     if (importingSlug) return;
     setImportingSlug(expert.slug);
     try {
-      const pkg = await skillPackagesApi.fromSkillHub({ slug: expert.slug });
+      const pkg = await skillPackagesApi.fromSkillHub({
+        slug: expert.slug,
+        source: "portal",
+      });
       await onCreated(pkg);
     } catch (error) {
       showApiError(error, t("skillPackages.importFailed"), t);

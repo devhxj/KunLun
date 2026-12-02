@@ -110,8 +110,20 @@ octop = "octop.cli.main:cli"
 [tool.hatch.build.targets.wheel]
 packages = ["src/octop"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"dashboard/src/pages/Amoeba/versions/BoardV2.tsx" = "octop/infra/amoeba/BoardV2.tsx"
+"docs/amoeba-board-sdk.md" = "octop/infra/agents/builtin_skills/amoeba-board-sdk/amoeba-board-sdk.md"
+"docs/amoeba-board-sdk.d.ts" = "octop/infra/agents/builtin_skills/amoeba-board-sdk/amoeba-board-sdk.d.ts"
+"docs/amoeba-board-template.tsx" = "octop/infra/agents/builtin_skills/amoeba-board-sdk/amoeba-board-template.tsx"
+"dashboard/src/pages/Amoeba/index.tsx" = "octop/infra/agents/builtin_skills/amoeba-board-sdk/amoeba-board-v1.tsx"
+
 [tool.hatch.build]
 include = [
+    "dashboard/src/pages/Amoeba/versions/BoardV2.tsx",
+    "docs/amoeba-board-sdk.md",
+    "docs/amoeba-board-sdk.d.ts",
+    "docs/amoeba-board-template.tsx",
+    "dashboard/src/pages/Amoeba/index.tsx",
     "src/octop/**/*.py",
     "src/octop/**/*.json",
     "src/octop/**/*.md",

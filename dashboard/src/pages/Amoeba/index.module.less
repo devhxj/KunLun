@@ -172,17 +172,17 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-inline-start: auto;
+}
 
-  :global(.ant-btn),
-  :global(.octop-btn) {
-    border-color: var(--board-line);
-    background: var(--board-card);
-    color: var(--board-ink-2);
-    box-shadow: none;
-  }
+.headerControls :global(.ant-btn),
+.headerControls :global(.octop-btn),
+button.organizationTrigger {
+  border-color: var(--board-line);
+  background: var(--board-card);
+  color: var(--board-ink-2);
+  box-shadow: none;
 
-  :global(.ant-btn):not(:disabled):hover,
-  :global(.octop-btn):not(:disabled):hover {
+  &:not(:disabled):hover {
     border-color: var(--board-brand-line);
     background: var(--board-brand-soft);
     color: var(--board-brand);
@@ -190,37 +190,118 @@
 }
 
 .periodControl {
-  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
 
   :global(.ant-segmented),
   :global(.octop-segmented) {
-    padding: 2px;
-    border: 1px solid var(--board-line);
+    padding: 3px;
+    border-radius: 8px;
     background: var(--board-pill);
     color: var(--board-muted);
   }
 
   :global(.ant-segmented-item-label),
   :global(.octop-segmented-item-label) {
+    min-width: 30px;
     min-height: 26px;
-    padding-inline: 14px;
+    padding-inline: 9px;
     line-height: 26px;
     font-size: 13px;
-  }
-
-  :global(.ant-segmented-item),
-  :global(.octop-segmented-item) {
-    color: inherit;
   }
 
   :global(.ant-segmented-item-selected),
   :global(.octop-segmented-item-selected),
   :global(.ant-segmented-thumb),
   :global(.octop-segmented-thumb) {
-    background: var(--board-brand-soft);
+    border-radius: 5px;
+    background: var(--board-card);
     color: var(--board-brand);
     font-weight: 600;
-    box-shadow: inset 0 0 0 1px var(--board-brand-line);
+    box-shadow: 0 1px 3px rgb(60 42 23 / 14%);
+  }
+}
+
+.periodField {
+  position: relative;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+
+  &[data-editing="true"] {
+    min-width: 136px;
+
+    .periodTrigger {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    &[data-range="true"] {
+      min-width: min(234px, 100%);
+    }
+  }
+}
+
+.periodTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--board-line);
+  border-radius: 7px;
+  background: var(--board-card);
+  color: var(--board-ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+
+  svg {
+    color: var(--board-muted);
+  }
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--board-brand-line);
+    color: var(--board-brand);
+    background: var(--board-brand-soft);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--board-brand);
+    outline-offset: 2px;
+  }
+}
+
+.periodField .periodEditor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border-radius: 7px;
+}
+
+@media (max-width: 680px) {
+  .periodRangePopup {
+    :global(.ant-picker-panels),
+    :global(.octop-picker-panels) {
+      > :nth-child(2) {
+        display: none;
+      }
+
+      // The visible month needs its own forward navigation on a small screen.
+      :global(.ant-picker-header-next-btn),
+      :global(.ant-picker-header-super-next-btn),
+      :global(.octop-picker-header-next-btn),
+      :global(.octop-picker-header-super-next-btn) {
+        visibility: visible !important;
+      }
+    }
   }
 }
 
@@ -496,6 +577,27 @@
   color: var(--board-ink);
   font-size: 14px;
   font-weight: 600;
+}
+
+@container (max-width: 560px) {
+  .quickRead {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+
+    dl {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    dl > div {
+      flex-wrap: wrap;
+      gap: 2px 6px;
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+  }
 }
 
 /* -------------------------------------------------------------- section -- */
@@ -1088,6 +1190,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+}
+
+.discountMix {
+  grid-column: 1 / -1;
 }
 
 .discountCats {
@@ -2135,5 +2241,24 @@
 
   .discountTable {
     overflow-x: auto;
+  }
+}
+.drawerPeriods {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  div {
+    padding: 8px;
+    background: var(--board-soft);
+    border: 1px solid var(--board-line);
+    border-radius: 6px;
+  }
+  dt,
+  small {
+    color: var(--board-muted);
+  }
+  dd {
+    margin: 4px 0;
+    font-weight: 650;
   }
 }

@@ -570,6 +570,8 @@ Module boundaries and coding conventions: [AGENTS.md](AGENTS.md).
 
 The KunLun three-level dashboard queries live operating data through the Amoeba MCP. The organization picker in the header lists the Jiaguan departments available to the signed-in account. Set up the [Amoeba MCP source](docs/amoeba-mcp-source.md) in Connectors. PostgreSQL deployments can use a dedicated KunLun schema.
 
+The operations dashboard adds a four-level view and custom date ranges. Authorized editors can chat with the maintenance expert, preview board versions, and publish them. Personal boards support custom names, drag-and-drop HTML replacement, and sharing by role or department.
+
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## 🔗 Related projects

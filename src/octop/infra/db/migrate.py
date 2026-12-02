@@ -2541,7 +2541,7 @@ def run_migrations(db: DatabasePool) -> None:
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
-                if version in (32, 33):
+                if version in (32, 33, 35):
                     conn.execute("LOCK TABLE _schema_version IN EXCLUSIVE MODE")
                     if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
                         continue

@@ -567,6 +567,8 @@ cd dashboard && npx tsc -b
 
 昆仑三级看板通过阿米巴 MCP 实时查询经营实绩，可在右上角切换当前账号可见的加管机构。[MCP 数据源](docs/amoeba-mcp-source.md)在连接器中配置。PostgreSQL 部署支持为昆仑指定独立的 schema。
 
+三级看板新增四级经营视图和自定义统计区间。获授权的编辑者可在看板内与维护专家对话、预览并发布版本。「我的看板」支持自定义名称、拖放更新 HTML，以及按角色或机构分享。
+
 详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 🔗 相关项目

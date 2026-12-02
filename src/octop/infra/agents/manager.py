@@ -834,12 +834,23 @@ class AgentManager:
         *,
         defer_bootstrap: bool = False,
         workspace_initializer: Callable[[AgentRow, Any], Awaitable[None]] | None = None,
+        start_agent: bool = True,
+        allow_amoeba_maintainer_id: bool = False,
     ) -> AgentRow:
         """Create a new agent, persist to DB, and register with harness."""
+        from octop.infra.agents.experts.amoeba_maintainer import (  # noqa: PLC0415
+            AMOEBA_BOARD_MAINTAINER_PREFIX,
+        )
+
         async with self._lock:
             self._assert_agent_name_available(spec.user_id, spec.name)
             if spec.agent_id:
                 validate_custom_agent_id(spec.agent_id)
+                if (
+                    spec.agent_id.lower().startswith(AMOEBA_BOARD_MAINTAINER_PREFIX)
+                    and not allow_amoeba_maintainer_id
+                ):
+                    raise OctopError(ErrorCode.AGENT_ID_INVALID, "agent ID is reserved")
                 if self._repos.agent_repo.get(spec.agent_id) is not None:
                     raise OctopError(
                         ErrorCode.AGENT_ID_TAKEN,
@@ -967,7 +978,7 @@ class AgentManager:
                     spec.user_id,
                     _stored_id_list(knowledge_ids_json),
                 )
-            self._repos.agent_repo.create(
+            inserted = self._repos.agent_repo.create(
                 agent_id=agent_id,
                 user_id=spec.user_id,
                 name=spec.name,
@@ -991,7 +1002,11 @@ class AgentManager:
                 knowledge_base_ids=knowledge_ids_json,
                 mcp_servers=mcp_servers_json,
                 kind=kind,
+                last_state=None if start_agent else "stopped",
+                ignore_id_conflict=allow_amoeba_maintainer_id,
             )
+            if inserted is None:
+                raise OctopError(ErrorCode.AGENT_ID_TAKEN, f"agent_id {agent_id!r} already exists")
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
             if spec.is_shared:
@@ -1021,7 +1036,7 @@ class AgentManager:
                 except Exception:
                     await self._abort_incomplete_create(agent_id)
                     raise
-            if defer_bootstrap:
+            if start_agent and defer_bootstrap:
                 self._repos.agent_repo.set_state(agent_id, "starting")
                 row = self._repos.agent_repo.get(agent_id)
                 assert row is not None
@@ -1029,7 +1044,7 @@ class AgentManager:
                     self._complete_create_bootstrap(row),
                     name=f"bootstrap-agent-{agent_id}",
                 )
-            else:
+            elif start_agent:
                 try:
                     agent = await self._start_agent(row, init_workspace=True)
                 except Exception:
@@ -1248,10 +1263,13 @@ class AgentManager:
         existing = self._repos.agent_repo.get(agent_id)
         if existing is None:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+        from octop.infra.agents.experts.amoeba_maintainer import is_amoeba_board_maintainer
         from octop.infra.agents.teams import is_team_agent
 
         if shared and is_team_agent(existing):
             raise OctopError(ErrorCode.TEAM_NOT_SHAREABLE, "teams cannot be shared")
+        if shared and is_amoeba_board_maintainer(existing):
+            raise OctopError(ErrorCode.FORBIDDEN, "dashboard maintenance experts are private")
         self._repos.agent_repo.set_shared(agent_id, shared)
         row = self._repos.agent_repo.get(agent_id)
         if row is None:
@@ -1596,8 +1614,8 @@ class AgentManager:
                 await worker
                 raise
 
-    def list_agents(self, user_id: int) -> list[AgentRow]:
-        return self._repos.agent_repo.list_by_user(user_id, include_disabled=False)
+    def list_agents(self, user_id: int, *, include_disabled: bool = False) -> list[AgentRow]:
+        return self._repos.agent_repo.list_by_user(user_id, include_disabled=include_disabled)
 
     def list_rows(self) -> list[AgentRow]:
         """Return all enabled agent rows (all users), sorted by creation time."""
@@ -3907,8 +3925,18 @@ class AgentManager:
                 from octop.infra.agents.builtin_skills import (  # noqa: PLC0415
                     sync_octop_builtin_skills,
                 )
+                from octop.infra.agents.experts.amoeba_maintainer import (  # noqa: PLC0415
+                    is_amoeba_board_maintainer,
+                    upgrade_maintainer_conversation,
+                )
 
-                synced_skills = await sync_octop_builtin_skills(ws)
+                board_maintainer = is_amoeba_board_maintainer(row)
+                synced_skills = await sync_octop_builtin_skills(
+                    ws,
+                    amoeba_board_maintenance=board_maintainer,
+                )
+                if board_maintainer:
+                    await upgrade_maintainer_conversation(ws)
                 logger.info(
                     "Agent %s: synced Octop built-in skills=%s",
                     row.agent_id,

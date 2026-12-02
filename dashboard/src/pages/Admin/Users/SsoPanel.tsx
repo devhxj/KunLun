@@ -632,7 +632,7 @@ export default function SsoPanel() {
                             },
                           ]}
                         >
-                          <Input placeholder="https://octop.example.com" />
+                          <Input placeholder="https://kunlun.example.com" />
                         </Form.Item>
                       ),
                     },

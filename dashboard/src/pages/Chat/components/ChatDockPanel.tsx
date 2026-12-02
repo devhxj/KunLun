@@ -68,6 +68,7 @@ interface ChatDockPanelProps {
   onSelectTab: (id: DockTabId) => void;
   onCloseTab: (id: DockTabId) => void;
   onOpenFile: (path: string, agentId?: string | null) => void;
+  onBoardVersionSubmitted?: (id: string, path?: string) => void;
   browserEnvironment?: DisplayEnvironment;
   /** When set, Chat dock browser talks to the peer harness via Bridge. */
   bridgeConnectionId?: string | null;
@@ -202,6 +203,7 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
   onSelectTab,
   onCloseTab,
   onOpenFile,
+  onBoardVersionSubmitted,
   browserEnvironment = "desktop",
   bridgeConnectionId = null,
   threadId = null,
@@ -558,6 +560,11 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
                 agentId={fileAgent}
                 filePath={tab.path}
                 onActionsChange={getFileActionsHandler(tab.id)}
+                onBoardVersionCreated={
+                  onBoardVersionSubmitted
+                    ? (version) => onBoardVersionSubmitted(version.id, tab.path)
+                    : undefined
+                }
               />
             </div>
           );

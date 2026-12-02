@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import zipfile
 from typing import Any
 
@@ -510,6 +511,65 @@ async def test_create_package_from_skillhub_maps_skill_download_error(
 
     assert response.status_code == 502, response.text
     assert response.json()["error"]["code"] == "EXPERT_MARKET_FAILED"
+
+
+async def test_create_package_imports_skills_from_the_portal_market_card(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import octop.infra.market.http as market_http
+    import octop.infra.market.source as market_source
+
+    client, server, auth = env
+    slug = "sales-data-analysis"
+    archive_url = f"https://download.octop.cloud/experts/{slug}.zip"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({"id": slug}))
+        archive.writestr("SOUL.md", "Expert instructions")
+        archive.writestr("skills/pdf-reader/SKILL.md", SAMPLE_SKILL)
+        archive.writestr("skills/pdf-reader/references/format.txt", "PDF")
+
+    def fetch(url: str, *, limit: int) -> bytes:
+        if url == archive_url:
+            return buffer.getvalue()
+        assert url == "https://octop.cloud/api/market/experts"
+        return json.dumps(
+            {
+                "success": True,
+                "data": {
+                    "items": [
+                        {
+                            "slug": slug,
+                            "label": {"zh": "销售数据分析专家", "en": "Sales Data Analyst"},
+                            "skill_count": 1,
+                            "download_url": archive_url,
+                        }
+                    ]
+                },
+            }
+        ).encode()
+
+    monkeypatch.setenv("OCTOP_PORTAL_ORIGIN", "https://octop.cloud")
+    monkeypatch.delenv("OCTOP_MARKET_REMOTE_ORIGIN", raising=False)
+    monkeypatch.setattr(market_source, "_expert_cache", None)
+    monkeypatch.setattr(market_http, "fetch_bytes", fetch)
+
+    listed = await client.get("/api/experts/hub", headers=auth)
+    assert listed.status_code == 200, listed.text
+    card = listed.json()["items"][0]
+    created = await client.post(
+        "/api/skill-packages/from-skillhub",
+        headers={**auth, "Accept-Language": "zh"},
+        json={"slug": card["slug"], "source": "portal"},
+    )
+
+    assert created.status_code == 201, created.text
+    package = created.json()
+    assert package["name"] == card["label"]["zh"]
+    assert package["skill_count"] == card["skill_count"]
+    assert [skill["slug"] for skill in package["skills"]] == ["pdf-reader"]
+    skills_dir = server.paths.skill_packages_dir / package["id"] / "skills"
+    assert (skills_dir / "pdf-reader" / "references" / "format.txt").read_bytes() == b"PDF"
 
 
 # --- local zip-style files create / overwrite -----------------------------

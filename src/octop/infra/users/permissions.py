@@ -4,7 +4,7 @@ A permission is a module key (e.g. ``"browser"``, ``"users"``). Possessing a
 key grants access to that module's management page and write/configure actions.
 Read access and agent use in chat are never gated. ``admin`` bypasses all.
 
-Categories mirror dashboard nav groups: ``settings`` / ``control`` / ``admin``.
+Business permissions are opt-in. Other categories mirror dashboard nav groups: ``settings`` / ``control`` / ``admin``.
 ``nav`` is the ungrouped pages that can be granted (chat stays ungated).
 Admin keys may also carry a ``page`` so the picker can group by page / tab.
 """
@@ -25,7 +25,7 @@ class PermissionUser(Protocol):
 @dataclass(frozen=True)
 class PermissionDef:
     key: str
-    category: str  # "settings" | "control" | "admin"
+    category: str  # "nav" | "business" | "settings" | "control" | "admin"
     label_zh: str
     label_en: str
     page: str = ""
@@ -54,11 +54,14 @@ def _p(
 
 
 PERMISSIONS: dict[str, PermissionDef] = {
-    # Ungrouped pages. Default-on for new users. Chat is not a permission.
+    # Ungrouped viewer pages are default-on. Editing requires an explicit grant.
     "experts": _p("experts", "nav", "专家", "Experts"),
     "tasks": _p("tasks", "nav", "自动化", "Automation"),
     "token_usage": _p("token_usage", "nav", "Token 统计", "Token usage"),
     "amoeba": _p("amoeba", "nav", "三级看板", "Three-level dashboard"),
+    "amoeba_edit": _p(
+        "amoeba_edit", "business", "看板编辑（含发布）", "Edit and publish dashboards"
+    ),
     # --- settings (nav.settings) — listed & default-selected for new users ---
     # Personalization tabs. ``channels`` is also a sidebar item; the rest are
     # tabs on the personalization page. ``agent_plugins`` is per-agent plugin
@@ -512,6 +515,14 @@ def expand_permission_grants(keys: list[str]) -> list[str]:
     return out
 
 
+def _access_grants(user: PermissionUser) -> list[str]:
+    """Editors can also use the board as viewers. Keep stored grants independently revocable."""
+    grants = user.permissions or []
+    if "amoeba_edit" in grants and "amoeba" not in grants:
+        return [*grants, "amoeba"]
+    return grants
+
+
 def user_has_permission(user: PermissionUser, key: str) -> bool:
     """Return True if ``user`` may access the module ``key``.
 
@@ -522,7 +533,7 @@ def user_has_permission(user: PermissionUser, key: str) -> bool:
         return False
     if user.is_admin:
         return True
-    held = set(user.permissions or [])
+    held = set(_access_grants(user))
     if key in held:
         return True
     for parent, children in LEGACY_GRANTS.items():
@@ -548,4 +559,4 @@ def effective_permissions(user: PermissionUser) -> list[str]:
     """Permissions to expose on ``/auth/me`` / login (admin gets the picker catalog)."""
     if user.is_admin:
         return sorted(ASSIGNABLE_PERMISSION_KEYS)
-    return expand_permission_grants(list(user.permissions or []))
+    return expand_permission_grants(_access_grants(user))

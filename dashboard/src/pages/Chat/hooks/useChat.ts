@@ -943,8 +943,9 @@ export function useChat(
   sessionId: string | null,
   agentId: string | null = null,
   isTeamRoom = false,
+  emptySessionKey = "__empty__",
 ) {
-  const stableSessionId = sessionId || "__empty__";
+  const stableSessionId = sessionId || emptySessionKey;
   const currentUser = useCurrentUser();
   useEffect(() => {
     chatStore.setSessionTeamRoom(stableSessionId, isTeamRoom);
@@ -1066,7 +1067,7 @@ export function useChat(
 
       const threadIdForApi =
         storeKey ||
-        (stableSessionId !== "__empty__" ? stableSessionId : undefined);
+        (stableSessionId !== emptySessionKey ? stableSessionId : undefined);
       chatStore.sendTurn(
         key,
         text,
@@ -1087,7 +1088,7 @@ export function useChat(
         sessionMode,
       );
     },
-    [currentUser, stableSessionId],
+    [currentUser, stableSessionId, emptySessionKey],
   );
 
   const cancelStream = useCallback(() => {
@@ -1099,7 +1100,7 @@ export function useChat(
 
   const loadHistory = useCallback(
     async (targetThreadId: string) => {
-      const key = targetThreadId || "__empty__";
+      const key = targetThreadId || emptySessionKey;
       const snap = chatStore.getSnapshot(key);
 
       if (!targetThreadId || !agentId) {
@@ -1242,7 +1243,7 @@ export function useChat(
       snap.historyLoadingMore ||
       !snap.historyHasMore ||
       !agentId ||
-      stableSessionId === "__empty__"
+      stableSessionId === emptySessionKey
     ) {
       return false;
     }
@@ -1291,7 +1292,7 @@ export function useChat(
           chatStore.setHistoryLoadingMore(key, false);
       }
     }
-  }, [agentId, stableSessionId]);
+  }, [agentId, stableSessionId, emptySessionKey]);
 
   /**
    * Force-reload the latest history page from the API.
@@ -1316,7 +1317,7 @@ export function useChat(
           ),
         }) ||
         !agentId ||
-        key === "__empty__"
+        key === emptySessionKey
       ) {
         return;
       }
@@ -1384,7 +1385,13 @@ export function useChat(
         }
       }
     },
-    [agentId, stableSessionId, historyRefreshing, historyLoading],
+    [
+      agentId,
+      stableSessionId,
+      emptySessionKey,
+      historyRefreshing,
+      historyLoading,
+    ],
   );
 
   const retryHistory = useCallback(async () => {
@@ -1422,7 +1429,7 @@ export function useChat(
         undefined,
         undefined,
         undefined,
-        stableSessionId !== "__empty__" ? stableSessionId : undefined,
+        stableSessionId !== emptySessionKey ? stableSessionId : undefined,
         undefined,
         undefined,
         undefined,
@@ -1433,7 +1440,7 @@ export function useChat(
         clientId,
       );
     },
-    [stableSessionId],
+    [stableSessionId, emptySessionKey],
   );
 
   const clearMessages = useCallback(() => {
@@ -1451,8 +1458,9 @@ export function useChat(
       if (!agentId) return;
       const key = storeKey || stableSessionId;
       const threadId =
-        storeKey || (stableSessionId !== "__empty__" ? stableSessionId : "");
-      if (!threadId || threadId === "__empty__") return;
+        storeKey ||
+        (stableSessionId !== emptySessionKey ? stableSessionId : "");
+      if (!threadId || threadId === emptySessionKey) return;
       void chatStore.resumeHitl(
         key,
         agentId,
@@ -1466,7 +1474,7 @@ export function useChat(
         pendingId,
       );
     },
-    [agentId, stableSessionId, refreshHistory],
+    [agentId, stableSessionId, emptySessionKey, refreshHistory],
   );
 
   return {

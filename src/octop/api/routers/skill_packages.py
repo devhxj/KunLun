@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import asdict
+from functools import partial
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
@@ -20,10 +21,15 @@ from octop.infra.agents.experts.skillhub_market import (
 )
 from octop.infra.db.repos.skill_packages import SkillPackageRow
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.market import PortalMarketError
+from octop.infra.market.errors import local_network_error
 from octop.infra.server import OctopServer
 from octop.infra.skills.install import valid_skillhub_icon_url
 from octop.infra.skills.skill_archive import build_skills_zip
-from octop.infra.skills.skill_package_from_skillhub import create_package_from_skillhub
+from octop.infra.skills.skill_package_from_skillhub import (
+    create_package_from_portal,
+    create_package_from_skillhub,
+)
 from octop.infra.skills.skill_package_store import (
     SkillPackageStore,
     is_skill_package_name_conflict,
@@ -88,6 +94,9 @@ class UpdateSkillPackageBody(BaseModel):
 
 class FromSkillHubBody(BaseModel):
     slug: str
+    source: Literal["skillhub", "portal"] = Field(
+        default="skillhub", description="Market catalog that supplied the slug."
+    )
     name: str | None = None
     description: str | None = None
     icon_name: str | None = None
@@ -491,17 +500,23 @@ async def create_skill_package(
 @router.post(
     "/from-skillhub",
     status_code=status.HTTP_201_CREATED,
-    summary="Create a skill package from a SkillHub skillset",
+    summary="Create a skill package from a market entry",
 )
 async def create_from_skillhub(
     body: FromSkillHubBody,
+    request: Request,
     server: OctopServer = Depends(get_server),
     user: User = Depends(require_permission("skill_packages")),
 ) -> dict[str, Any]:
     store = _store(server)
+    import_package = (
+        partial(create_package_from_portal, locale=resolve_request_locale(request))
+        if body.source == "portal"
+        else create_package_from_skillhub
+    )
     try:
         result = await asyncio.to_thread(
-            create_package_from_skillhub,
+            import_package,
             store,
             slug=_required(body.slug, "slug"),
             created_by=str(user.id),
@@ -513,6 +528,15 @@ async def create_from_skillhub(
         )
     except (SkillHubMarketError, SkillHubDownloadError) as exc:
         raise _map_skillhub_error(exc) from exc
+    except PortalMarketError as exc:
+        network_error = local_network_error(exc)
+        if network_error is not None:
+            raise network_error from exc
+        raise OctopError(
+            ErrorCode.EXPERT_MARKET_FAILED,
+            "expert market package failed",
+            details={"reason": "package_invalid"},
+        ) from exc
     payload = _package_payload_with_creator(server, store, result.row)
     if result.skipped_slugs:
         payload["skipped_skills"] = list(result.skipped_slugs)

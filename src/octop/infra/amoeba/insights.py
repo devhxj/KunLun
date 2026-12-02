@@ -183,7 +183,12 @@ def lead_line(overview: dict[str, Any], items: list[dict[str, Any]], *, locale: 
 
 
 def _summary_prompt(overview: dict[str, Any], *, locale: str, org_name: str) -> str:
-    lines: list[str] = [f"org: {org_name}", f"dim: {overview.get('dim')}", "metrics:"]
+    lines: list[str] = [
+        f"org: {org_name}",
+        f"dim: {overview.get('dim')}",
+        f"period: {overview.get('period_start')} through {overview.get('asof')}",
+        "metrics:",
+    ]
     for _key, card in overview.get("metrics", {}).items():
         if card.get("category") == "hidden":
             continue

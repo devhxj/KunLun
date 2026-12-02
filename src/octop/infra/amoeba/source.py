@@ -35,6 +35,7 @@ TOOL_BUDGETS = "amoeba_budgets"
 TOOL_META = "amoeba_meta"
 TOOL_EMPLOYEES = "amoeba_employees"
 TOOL_BOARD_DATA = "amoeba_board_data"
+TOOL_BOARD_DATA_JSON = "amoeba_board_data_json"
 REQUIRED_TOOLS = (TOOL_BOARD_DATA,)
 
 _TIMEOUT_SECONDS = 60.0
@@ -62,6 +63,15 @@ async def _call_tool(url: str, token: str, name: str, arguments: dict[str, Any])
             ClientSession(read, write) as session,
         ):
             await session.initialize()
+            if name == TOOL_EMPLOYEES:
+                tools = await session.list_tools()
+                if not any(tool.name == name for tool in tools.tools):
+                    return None
+            if name == TOOL_BOARD_DATA:
+                # Large structured results otherwise travel both as text and as structuredContent.
+                tools = await session.list_tools()
+                if any(tool.name == TOOL_BOARD_DATA_JSON for tool in tools.tools):
+                    name = TOOL_BOARD_DATA_JSON
             result = await session.call_tool(name, arguments)
             payload = result.model_dump(mode="json", by_alias=True, exclude_none=True)
     except Exception as exc:
@@ -129,6 +139,17 @@ async def fetch_units(url: str, token: str) -> list[dict[str, Any]]:
     if not isinstance(units, list):
         raise OctopError(ErrorCode.AMOEBA_SYNC_FAILED, "amoeba_units must return {units: [...]}")
     return units
+
+
+async def fetch_employee_pay(
+    url: str, token: str, unit_keys: list[str], period: str
+) -> list[dict[str, Any]] | None:
+    data = await _call_tool(url, token, TOOL_EMPLOYEES, {"unit_keys": unit_keys, "period": period})
+    if data is None:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+        raise OctopError(ErrorCode.AMOEBA_SYNC_FAILED, "invalid employee pay response")
+    return list(data["rows"])
 
 
 async def fetch_board_data(

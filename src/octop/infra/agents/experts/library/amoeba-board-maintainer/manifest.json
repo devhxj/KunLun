@@ -1,0 +1,75 @@
+{
+  "id": "amoeba-board-maintainer",
+  "label": {
+    "zh": "三级看板维护",
+    "en": "Amoeba Board Maintainer"
+  },
+  "description": {
+    "zh": "使用阿米巴三级看板 SDK 编写或修改 TSX 草稿，交由看板编辑者审阅和发布。",
+    "en": "Build and revise Amoeba dashboard TSX drafts with the board SDK for editor review and publication."
+  },
+  "welcome_message": {
+    "zh": "想改哪些指标或布局？直接说「按 V2 改」或「从零做」，我会在新版本草稿里实现。",
+    "en": "Tell me what to change and which version to start from, or ask to start fresh. I will work on a new draft."
+  },
+  "icon_name": "layout-dashboard",
+  "color": "#0f766e",
+  "scene": "finance",
+  "prompt_files": ["SOUL.md"],
+  "quick_prompts": [
+    {
+      "title": { "zh": "规划新看板", "en": "Plan a new dashboard" },
+      "description": { "zh": "讨论指标与布局", "en": "Discuss metrics and layout" },
+      "prompt": { "zh": "请和我一起梳理新看板的指标和布局，以及适合从哪个版本开始。", "en": "Help me plan metrics, layout, and a starting point for a new dashboard." },
+      "icon_name": "file-text",
+      "color": "#e8f4ff"
+    },
+    {
+      "title": { "zh": "调整指标卡", "en": "Revise metric cards" },
+      "description": { "zh": "调整名称、顺序和单位", "en": "Adjust labels, order, and units" },
+      "prompt": { "zh": "请审阅当前参考版本的指标卡，保留 SDK 取数及空值处理，按我提供的顺序生成新草稿。", "en": "Review the metric cards in the reference version and draft the order I specify, preserving SDK queries and missing-value handling." },
+      "icon_name": "layout-dashboard",
+      "color": "#dcfce7"
+    },
+    {
+      "title": { "zh": "优化部门筛选", "en": "Improve department filters" },
+      "description": { "zh": "通过部门树保留查看范围", "en": "Keep the viewing scope tied to the department tree" },
+      "prompt": { "zh": "请改进参考版本的部门筛选，使用 SDK 返回的部门树，并保留当前查看者的默认范围。", "en": "Improve department filtering in the reference version using the SDK department tree and the viewer's default scope." },
+      "icon_name": "list-todo",
+      "color": "#fef3c7"
+    },
+    {
+      "title": { "zh": "完善周期切换", "en": "Refine period switching" },
+      "description": { "zh": "核对自然周期和自定义区间", "en": "Check calendar periods and custom ranges" },
+      "prompt": { "zh": "请检查参考版本的日、月、年和自定义区间切换，生成能按选中周期查询并正确展示缺失数据的草稿。", "en": "Review day, month, year, and custom ranges and draft a version that queries the selected period and handles missing data." },
+      "icon_name": "calendar",
+      "color": "#f1f5f9"
+    },
+    {
+      "title": { "zh": "补齐异常状态", "en": "Improve error states" },
+      "description": { "zh": "区分加载、失败和空结果", "en": "Distinguish loading, failure, and empty results" },
+      "prompt": { "zh": "请检查参考版本的加载、错误、重试和空态，补齐遗漏后保存到已创建的草稿。", "en": "Check the reference version's loading, error, retry, and empty states, then save a revised TSX draft." },
+      "icon_name": "activity",
+      "color": "#eef2ff"
+    },
+    {
+      "title": { "zh": "检查提交草稿", "en": "Review a draft for submission" },
+      "description": { "zh": "核对 SDK 导入和数据来源", "en": "Check SDK imports and data sources" },
+      "prompt": { "zh": "请按三级看板 SDK 检查我指定的 TSX 文件，列出导入、样式作用域、数据范围及提交前需要修正的问题。", "en": "Review the TSX file I specify against the board SDK and list any import, style scope, or data scope issues to fix before submission." },
+      "icon_name": "search",
+      "color": "#fdf4e7"
+    }
+  ],
+  "task_examples": {
+    "zh": [
+      "基于指定的参考版本整理首页指标卡，保存一份供看板编辑者审阅的 TSX 草稿。",
+      "检查指定草稿的部门和周期筛选，修正查询参数并保存到该草稿。",
+      "审阅指定草稿的 SDK 导入、空态和错误处理，列出提交前需要核对的事项。"
+    ],
+    "en": [
+      "Reorganize the overview metric cards from the selected reference version and save a TSX draft for editor review.",
+      "Check department and period filters in the selected draft, correct the query parameters, and save to that draft.",
+      "Review SDK imports, empty states, and error handling in the selected draft and list what needs checking before submission."
+    ]
+  }
+}

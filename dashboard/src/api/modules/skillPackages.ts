@@ -66,6 +66,7 @@ export const skillPackagesApi = {
 
   fromSkillHub: (body: {
     slug: string;
+    source?: "skillhub" | "portal";
     name?: string;
     description?: string;
     icon_name?: string;

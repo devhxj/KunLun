@@ -107,6 +107,7 @@ export default function AmoebaAdminModal({ open, onClose }: Props) {
         token: values.token || undefined,
       });
       setSource(cfg);
+      form.setFieldValue("token", "");
       message.success(t("common.saveSuccess"));
     } catch (exc) {
       message.error(apiErrorMessage(exc, t("common.saveFailed"), t));

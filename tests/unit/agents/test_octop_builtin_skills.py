@@ -104,6 +104,38 @@ async def test_sync_uses_system_files_path(tmp_path: Path) -> None:
     assert json.loads(inferred.stdout) == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system_files_path", ["", ".octop"])
+async def test_amoeba_sdk_materials_follow_maintenance_binding(
+    tmp_path: Path, system_files_path: str
+) -> None:
+    agent = FakeHarnessAgent(
+        workspace_dir=tmp_path, virtual_mode=False, system_files_path=system_files_path
+    )
+    skill_dir = tmp_path / system_files_path / "_builtin_skills" / "amoeba-board-sdk"
+    assert await sync_octop_builtin_skills(agent.workspace) == ["skill-manager"]
+    assert not skill_dir.exists()
+
+    assert await sync_octop_builtin_skills(agent.workspace, amoeba_board_maintenance=True) == [
+        "amoeba-board-sdk",
+        "skill-manager",
+    ]
+    manifest = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert skill_dir.as_posix() in manifest.replace("\\", "/")
+    root = Path(__file__).resolve().parents[3]
+    for name, source in {
+        "amoeba-board-sdk.md": root / "docs/amoeba-board-sdk.md",
+        "amoeba-board-sdk.d.ts": root / "docs/amoeba-board-sdk.d.ts",
+        "amoeba-board-template.tsx": root / "docs/amoeba-board-template.tsx",
+        "amoeba-board-v1.tsx": root / "dashboard/src/pages/Amoeba/index.tsx",
+    }.items():
+        assert name in manifest
+        assert (skill_dir / name).read_bytes() == source.read_bytes()
+
+    assert await sync_octop_builtin_skills(agent.workspace) == ["skill-manager"]
+    assert not skill_dir.exists()
+
+
 def test_manager_script_compiles() -> None:
     script = _manager_script()
     assert script.is_file()

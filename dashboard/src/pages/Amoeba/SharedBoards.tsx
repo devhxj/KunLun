@@ -25,7 +25,7 @@ export default function SharedBoards({
               className={styles.staticBoardLink}
               onClick={() => setPreview(board)}
             >
-              {board.filename}
+              {board.name}
             </button>
             <span className={styles.staticBoardDate}>
               {formatServerYmd(board.created_at * 1000, timezone)}

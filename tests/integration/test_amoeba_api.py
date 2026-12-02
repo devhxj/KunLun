@@ -34,6 +34,7 @@ async def test_share_html_snapshot_and_withdraw(env) -> None:
     assert uploaded.status_code == 201, uploaded.text
     board = uploaded.json()
     assert board["filename"] == "November.html"
+    assert board["name"] == "November.html"
     assert board["can_withdraw"] is True
     snapshot = f"{SHARED_BOARDS}/{board['id']}"
 
@@ -88,11 +89,13 @@ async def test_personal_dashboard_visibility_and_replacement(env) -> None:
     uploaded = await client.post(
         SHARED_BOARDS,
         headers=owner,
-        data={"visibility": "owner"},
+        data={"visibility": "owner", "name": " Retail report "},
         files={"file": ("Report.html", original, "text/html")},
     )
     assert uploaded.status_code == 201, uploaded.text
     board = uploaded.json()
+    assert board["filename"] == "Report.html"
+    assert board["name"] == "Retail report"
     path = f"{SHARED_BOARDS}/{board['id']}"
     assert (await client.get(SHARED_BOARDS, headers=owner)).json() == [board]
     assert (await client.get(SHARED_BOARDS, headers=owner, params={"mine": 1})).json() == [board]
@@ -108,10 +111,22 @@ async def test_personal_dashboard_visibility_and_replacement(env) -> None:
     assert (await client.get(SHARED_BOARDS, headers=outsider)).json() == []
     assert (await client.get(path, headers=member)).content == original
 
+    name_path = f"{path}/name"
+    new_name = {"name": "Updated retail report"}
+    for viewer_auth in (member, admin):
+        assert (await client.put(name_path, headers=viewer_auth, json=new_name)).status_code == 403
+    for invalid_name in ("   ", "a" * 181):
+        invalid = await client.put(name_path, headers=owner, json={"name": invalid_name})
+        assert invalid.status_code == 400
+    renamed = await client.put(name_path, headers=owner, json=new_name)
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json() == {**changed.json(), **new_name}
+    assert (await client.get(SHARED_BOARDS, headers=member)).json()[0]["name"] == new_name["name"]
+
     files = {"file": ("replacement.html", new_html, "text/html")}
     assert (await client.put(f"{path}/file", headers=member, files=files)).status_code == 403
     replaced = await client.put(f"{path}/file", headers=owner, files=files)
-    assert replaced.status_code == 200 and replaced.json() == changed.json()
+    assert replaced.status_code == 200 and replaced.json() == renamed.json()
     assert (await client.get(path, headers=member)).content == new_html
 
     invalid = await client.put(
@@ -151,7 +166,118 @@ async def test_personal_dashboard_visibility_and_replacement(env) -> None:
     (legacy / "board.html").write_bytes(original)
     legacy_visible = await client.get(SHARED_BOARDS, headers=outsider)
     assert [b["id"] for b in legacy_visible.json()] == [legacy_id]
+    assert legacy_visible.json()[0]["name"] == "Legacy.html"
     assert (await client.get(f"{SHARED_BOARDS}/{legacy_id}", headers=outsider)).content == original
+
+
+async def test_targeted_dashboard_requires_matching_role_and_direct_department(env) -> None:
+    client, server, admin = env
+    departments = server.services.repos.department_repo
+    branch = departments.create("Branch", None)
+    station = departments.create("Station", branch.department_id)
+    other = departments.create("Other office", None)
+    role = await client.post(
+        "/api/users/roles",
+        headers=admin,
+        json={"user_role_name": "Supervisor", "permissions": ["amoeba"]},
+    )
+    assert role.status_code == 201, role.text
+    role_id = role.json()["user_role_id"]
+    accounts = {}
+    for name, assigned_role, assigned_departments in (
+        ("targetowner", "user", [branch.department_id]),
+        ("targetreader", role_id, [other.department_id, branch.department_id]),
+        ("wrongdepartment", role_id, [station.department_id]),
+        ("wrongrole", "user", [branch.department_id]),
+    ):
+        created = await client.post(
+            "/api/users",
+            headers=admin,
+            json={
+                "username": name,
+                "password": TEST_PASSWORD,
+                "role": assigned_role,
+                "department_ids": assigned_departments,
+            },
+        )
+        assert created.status_code == 201, created.text
+        accounts[name] = (
+            created.json()["id"],
+            bearer(await login(client, username=name, password=TEST_PASSWORD)),
+        )
+    _, owner = accounts["targetowner"]
+    reader_id, reader = accounts["targetreader"]
+    _, wrong_department = accounts["wrongdepartment"]
+    _, wrong_role = accounts["wrongrole"]
+
+    options = await client.get(f"{SHARED_BOARDS}/audience-options", headers=owner)
+    assert options.status_code == 200, options.text
+    assert {"id": role_id, "name": "Supervisor"} in options.json()["roles"]
+    assert options.json()["departments"] == [
+        {"department_id": branch.department_id, "parent_id": None, "name": "Branch"},
+        {
+            "department_id": station.department_id,
+            "parent_id": branch.department_id,
+            "name": "Station",
+        },
+    ]
+
+    html = b"<!DOCTYPE html><html><body>Team dashboard</body></html>"
+    files = {"file": ("Team.html", html, "text/html")}
+    for invalid in (
+        {},
+        {"role_ids": ["unknown-role"]},
+        {"department_ids": [str(other.department_id)]},
+    ):
+        response = await client.post(
+            SHARED_BOARDS, headers=owner, data={"visibility": "targeted", **invalid}, files=files
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "AMOEBA_BOARD_AUDIENCE_INVALID"
+    assert (await client.get(SHARED_BOARDS, headers=owner)).json() == []
+
+    uploaded = await client.post(
+        SHARED_BOARDS,
+        headers=owner,
+        data={
+            "visibility": "targeted",
+            "role_ids": [role_id, "admin"],
+            "department_ids": [str(branch.department_id)],
+        },
+        files=files,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    board = uploaded.json()
+    path = f"{SHARED_BOARDS}/{board['id']}"
+    assert board["role_ids"] == [role_id, "admin"]
+    assert board["department_ids"] == [branch.department_id]
+    assert (await client.get(path, headers=owner)).content == html
+    assert (await client.get(path, headers=reader)).content == html
+    listing = (await client.get(SHARED_BOARDS, headers=reader)).json()
+    assert listing == [{**board, "can_withdraw": False, "role_ids": [], "department_ids": []}]
+    for excluded in (wrong_department, wrong_role, admin):
+        assert (await client.get(SHARED_BOARDS, headers=excluded)).json() == []
+        assert (await client.get(path, headers=excluded)).status_code == 404
+    assert (await client.delete(path, headers=admin)).status_code == 403
+
+    role_only = {"visibility": "targeted", "role_ids": [role_id]}
+    assert (await client.patch(path, headers=reader, json=role_only)).status_code == 403
+    assert (
+        await client.patch(path, headers=owner, json={"visibility": "targeted"})
+    ).status_code == 400
+    assert (await client.get(path, headers=wrong_department)).status_code == 404
+    updated = await client.patch(path, headers=owner, json=role_only)
+    assert updated.status_code == 200 and updated.json()["department_ids"] == []
+    assert (await client.get(path, headers=wrong_department)).content == html
+    assert (await client.get(path, headers=wrong_role)).status_code == 404
+
+    department_only = {"visibility": "targeted", "department_ids": [branch.department_id]}
+    updated = await client.patch(path, headers=owner, json=department_only)
+    assert updated.status_code == 200 and updated.json()["role_ids"] == []
+    assert (await client.get(path, headers=wrong_role)).content == html
+    departments.remove_account(branch.department_id, reader_id)
+    assert (await client.get(SHARED_BOARDS, headers=reader)).json() == []
+    assert (await client.get(path, headers=reader)).status_code == 404
 
 
 async def _seed_tree(server: Any, monkeypatch: Any) -> tuple[dict[str, int], list]:
@@ -184,9 +310,7 @@ async def _seed_tree(server: Any, monkeypatch: Any) -> tuple[dict[str, int], lis
             None,
             json.dumps({"site_code": f"S{department.department_id}"}),
         )
-    store = AmoebaSourceSettingsStore(
-        settings_repo=repos.settings_repo, secret_repo=repos.secret_repo
-    )
+    store = AmoebaSourceSettingsStore.from_services(server.services)
     store.save(enabled=True, url="http://127.0.0.1:8765/mcp", token="test-token")
 
     async def board_data(url, token, *, unit_keys, metric_keys, date_from, date_to):
@@ -209,6 +333,252 @@ async def _seed_tree(server: Any, monkeypatch: Any) -> tuple[dict[str, int], lis
         "st2": st2.department_id,
         "st3": st3.department_id,
     }, facts
+
+
+async def test_station_drill_keeps_parent_reporting_date_across_month_boundary(
+    env, monkeypatch
+) -> None:
+    client, server, admin = env
+    ids, facts = await _seed_tree(server, monkeypatch)
+    facts[:] = [
+        (dept, "2026-10-31" if dept == ids["st1"] else day, key, val)
+        for dept, day, key, val in facts
+    ]
+    root = (
+        await client.get(OVERVIEW, headers=admin, params={"dept": ids["root"], "dim": "m"})
+    ).json()
+    assert root["asof"] == "2026-11-11"
+    params = {"dept": ids["st1"], "dim": "m", "asof": root["asof"]}
+    station = (await client.get(OVERVIEW, headers=admin, params=params)).json()
+    assert station["asof"] == root["asof"]
+    assert station["metrics"]["gas"]["dims"] == {"d": None, "m": None, "y": 100.0}
+    detail = (await client.get("/api/amoeba/metrics/gas", headers=admin, params=params)).json()
+    assert detail["metric"]["dims"] == station["metrics"]["gas"]["dims"]
+    peers = (
+        await client.get(
+            "/api/amoeba/leaves",
+            headers=admin,
+            params={**params, "dept": ids["am"], "metric": "gas"},
+        )
+    ).json()
+    assert [(row["department_id"], row["value"]) for row in peers["rows"]] == [(ids["st2"], 25.0)]
+
+
+async def test_custom_period_includes_endpoints_and_matches_detail_and_peer_ranking(
+    env, monkeypatch
+) -> None:
+    client, server, admin = env
+    ids, facts = await _seed_tree(server, monkeypatch)
+    facts[:] = [
+        (ids[station], "2020-11-" + day, "rev", value)
+        for station, day, value in [
+            ("st1", "09", 10),
+            ("st1", "10", 12),
+            ("st1", "20", 18),
+            ("st1", "21", 1000),
+            ("st2", "15", 5),
+            ("st3", "15", 777),
+        ]
+    ]
+    dept_repo = server.services.repos.department_repo
+    for key, level in [("am", "area"), ("st1", "station"), ("st2", "station")]:
+        dept_repo.set_data_level(ids[key], level)
+    scope = {"dept": ids["am"], "asof": "2020-11-20", "range_start": "2020-11-10", "dim": "range"}
+    overview = (
+        await client.get(
+            OVERVIEW,
+            headers=admin,
+            params={**scope, "include_comparison": True, "include_unit_values": True},
+        )
+    ).json()
+    assert (overview["period_start"], overview["asof"], overview["period_days"]) == (
+        "2020-11-10",
+        "2020-11-20",
+        11,
+    )
+    card = overview["metrics"]["rev"]
+    assert (card["dims"]["range"], card["comparisons"]["range"], card["budget_value"]) == (
+        35,
+        250,
+        None,
+    )
+    assert {r["department_id"]: r["values"]["rev"] for r in overview["comparison"]["rows"]} == {
+        ids["st1"]: 30,
+        ids["st2"]: 5,
+    }
+    assert {int(unit): values["rev"] for unit, values in overview["unit_values"].items()} == {
+        ids["st1"]: 30,
+        ids["st2"]: 5,
+    }
+    captured = {}
+
+    async def insights(*, overview, **kwargs):
+        captured.update(overview)
+        return {"lead": "period summary", "items": []}
+
+    monkeypatch.setattr("octop.api.routers.amoeba.build_insights", insights)
+    assert (await client.get("/api/amoeba/summary", headers=admin, params=scope)).json()[
+        "lead"
+    ] == "period summary"
+    assert captured["metrics"]["rev"]["dims"]["range"] == 35
+    detail = (await client.get(METRICS + "/rev", headers=admin, params=scope)).json()
+    assert detail["metric"]["dims"]["range"] == 35
+    assert detail["trend"] == [
+        {"date": "2020-11-10", "value": 12},
+        {"date": "2020-11-15", "value": 5},
+        {"date": "2020-11-20", "value": 18},
+    ]
+    assert [r["value"] for r in detail["ranking"]] == [30, 5]
+    peers = (
+        await client.get("/api/amoeba/leaves", headers=admin, params={**scope, "metric": "rev"})
+    ).json()
+    assert [(r["department_id"], r["value"]) for r in peers["rows"]] == [
+        (ids["st1"], 30),
+        (ids["st2"], 5),
+    ]
+    missed = (
+        await client.get(OVERVIEW, headers=admin, params={"dept": ids["am"], "asof": "2020-11-22"})
+    ).json()
+    assert (missed["asof"], missed["metrics"]["rev"]["dims"]["d"]) == ("2020-11-22", None)
+    for invalid in [
+        {"dim": "range"},
+        {"dim": "range", "range_start": "2020-11-21", "asof": "2020-11-20"},
+        {"dim": "m", "range_start": "2020-11-10"},
+    ]:
+        assert (await client.get(OVERVIEW, headers=admin, params=invalid)).status_code == 422
+
+
+async def test_four_level_scope_period_and_weighted_rank_values(env, monkeypatch) -> None:
+    client, server, admin = env
+    ids, facts = await _seed_tree(server, monkeypatch)
+    repo = server.services.repos.department_repo
+    # A management container between an area and its station is not a reporting level.
+    branch = repo.create("分公司", ids["root"])
+    area = repo.create("片区", branch.department_id)
+    container = repo.create("所属油站", area.department_id)
+    assert (
+        repo.move(
+            ids["am"], ids["root"], container.department_id, container.department_id, "inside"
+        )
+        == "ok"
+    )
+    for dept_id, level in [
+        (ids["root"], "province"),
+        (branch.department_id, "branch"),
+        (area.department_id, "area"),
+        (ids["st1"], "station"),
+        (ids["st2"], "station"),
+        (ids["other"], "branch"),
+        (ids["st3"], "station"),
+    ]:
+        assert repo.set_data_level(dept_id, level)
+    facts.extend(
+        [
+            (ids["st1"], "2026-11-10", "gas", 20.0),
+            (ids["st2"], "2026-11-11", "rev", 10000.0),
+            (ids["st1"], "2026-11-11", "nonoilgp", 4000.0),
+            (ids["st2"], "2026-11-11", "nonoilgp", 4000.0),
+            (ids["st2"], "2026-11-11", "lng", 0.0),
+        ]
+    )
+    hierarchy = "/api/amoeba/hierarchy"
+    nodes = (await client.get(hierarchy, headers=admin)).json()
+    assert {n["department_id"]: (n["level"], n["parent_id"]) for n in nodes} == {
+        ids["root"]: ("province", None),
+        branch.department_id: ("branch", ids["root"]),
+        area.department_id: ("area", branch.department_id),
+        ids["st1"]: ("station", area.department_id),
+        ids["st2"]: ("station", area.department_id),
+        ids["other"]: ("branch", ids["root"]),
+        ids["st3"]: ("station", ids["other"]),
+    }
+    user = await client.post(
+        "/api/users",
+        headers=admin,
+        json={"username": "branch-viewer", "password": TEST_PASSWORD, "role": "user"},
+    )
+    await client.put(
+        BINDINGS,
+        headers=admin,
+        json={"user_id": user.json()["id"], "department_ids": [branch.department_id]},
+    )
+    auth = bearer(await login(client, username="branch-viewer", password=TEST_PASSWORD))
+    visible = (await client.get(hierarchy, headers=auth)).json()
+    assert {n["department_id"]: n["parent_id"] for n in visible} == {
+        branch.department_id: None,
+        area.department_id: branch.department_id,
+        ids["st1"]: area.department_id,
+        ids["st2"]: area.department_id,
+    }
+    for dim, oil in [("d", 200.0), ("m", 220.0)]:
+        params = {"dept": branch.department_id, "dim": dim, "include_unit_values": 1}
+        overview = (await client.get(OVERVIEW, headers=auth, params=params)).json()
+        rows = overview["unit_values"]
+        assert set(rows) == {str(i) for i in (area.department_id, ids["st1"], ids["st2"])}
+        assert (
+            rows[str(area.department_id)]["oil"] == oil == overview["metrics"]["oil"]["dims"][dim]
+        )
+        assert rows[str(area.department_id)]["gprate"] == 16.0
+        assert rows[str(ids["st1"])]["gprate"] == 10.0
+        assert rows[str(ids["st2"])]["gprate"] == 40.0
+        assert rows[str(ids["st2"])]["lng"] == 0.0
+        assert "lng" not in rows[str(ids["st1"])]
+    assert (
+        await client.get(OVERVIEW, headers=auth, params={**params, "dept": ids["st3"]})
+    ).status_code == 403
+    assert "unit_values" not in (await client.get(OVERVIEW, headers=auth)).json()
+
+
+async def test_employee_pay_ranking_uses_visible_stations_and_reporting_month(
+    env, monkeypatch
+) -> None:
+    client, server, admin = env
+    ids, _ = await _seed_tree(server, monkeypatch)
+    employee_url = "/api/amoeba/employee-ranking"
+    user = await client.post(
+        "/api/users",
+        headers=admin,
+        json={"username": "pay-viewer", "password": TEST_PASSWORD, "role": "user"},
+    )
+    await client.put(
+        BINDINGS, headers=admin, json={"user_id": user.json()["id"], "department_ids": [ids["am"]]}
+    )
+    auth = bearer(await login(client, username="pay-viewer", password=TEST_PASSWORD))
+    s1, s2, other = (f"S{ids[k]}" for k in ("st1", "st2", "st3"))
+
+    async def read_pay(url, token, unit_keys, period):
+        assert {s1, s2} <= set(unit_keys) and other not in unit_keys
+        assert period == "2026-11"
+
+        def record(key, name, amount, period="2026-11"):
+            return {
+                "period": period,
+                "unit_key": key,
+                "employee_id": name,
+                "name": name,
+                "amount": amount,
+            }
+
+        return [
+            record(s1, "A", 90),
+            record(s2, "A", 20),
+            record(other, "outside", 9999),
+            record(s2, "previous", 500, "2026-10"),
+            *[record(s2, str(i), 100 - i) for i in range(6)],
+        ]
+
+    monkeypatch.setattr(source, "fetch_employee_pay", read_pay)
+    response = await client.get(employee_url, headers=auth, params={"period": "2026-11"})
+    assert response.status_code == 200
+    assert response.json() == [
+        {"name": "A", "amount": 110, "department_id": ids["st1"]},
+        *[{"name": str(i), "amount": 100 - i, "department_id": ids["st2"]} for i in range(4)],
+    ]
+    assert (
+        await client.get(
+            employee_url, headers=auth, params={"dept": ids["other"], "period": "2026-11"}
+        )
+    ).status_code == 403
 
 
 async def test_amoeba_overview_rollup_and_permission_scope(env, monkeypatch) -> None:
@@ -366,6 +736,52 @@ async def test_amoeba_unit_comparison_includes_direct_and_subtree_facts(env, mon
     assert rows[ids["other"]]["kwh"] == 0.0
 
 
+async def test_amoeba_source_save_and_probe_require_token_for_new_url(env, monkeypatch) -> None:
+    client, server, auth = env
+    original_url = "https://source.example/mcp"
+    next_url = "https://source.example/next"
+    repos = server.services.repos
+    expected_pairs = [(original_url, "original-token"), (next_url, "replacement-token")]
+    probes = []
+
+    async def probe(url: str, token: str) -> dict[str, bool]:
+        probes.append((url, token))
+        return {"ok": True}
+
+    monkeypatch.setattr(source, "probe_source", probe)
+    saved = await client.put(
+        SOURCE, headers=auth, json={"enabled": True, "url": original_url, "token": "original-token"}
+    )
+    assert saved.status_code == 200
+    assert saved.json() == {
+        "enabled": True,
+        "url": original_url,
+        "token_set": True,
+        "configured": True,
+    }
+    assert repos.secret_repo.get("amoeba_source_token") != b"original-token"
+    same_url = await client.put(
+        SOURCE, headers=auth, json={"enabled": True, "url": f" {original_url} "}
+    )
+    assert same_url.json() == saved.json()
+    probe_path = f"{SOURCE}/test"
+    assert (await client.post(probe_path, headers=auth, json={})).json() == {"ok": True}
+
+    for method, path in [(client.put, SOURCE), (client.post, probe_path)]:
+        blocked = await method(path, headers=auth, json={"url": next_url})
+        assert blocked.status_code == 400
+        assert blocked.json()["error"]["code"] == "AMOEBA_SOURCE_TOKEN_REQUIRED"
+    assert probes == expected_pairs[:1]
+    assert (await client.get(SOURCE, headers=auth)).json() == saved.json()
+
+    replacement = {"enabled": True, "url": next_url, "token": "replacement-token"}
+    assert (await client.post(probe_path, headers=auth, json=replacement)).json() == {"ok": True}
+    assert (await client.get(SOURCE, headers=auth)).json() == saved.json()
+    assert (await client.put(SOURCE, headers=auth, json=replacement)).status_code == 200
+    assert (await client.post(probe_path, headers=auth, json={})).json() == {"ok": True}
+    assert probes == expected_pairs + expected_pairs[1:]
+
+
 async def test_amoeba_source_config_and_metric_admin(env_admin_client) -> None:
     client, auth = env_admin_client
 
@@ -457,7 +873,7 @@ async def test_amoeba_leaves_wall_and_narrative_shape(env_admin_client) -> None:
     assert st1.status_code == 201 and st2.status_code == 201, (st1.text, st2.text)
 
     # The board seeds builtin metrics lazily; trigger it via the overview call.
-    overview = await client.get("/api/amoeba/overview", headers=auth)
+    overview = await client.get(OVERVIEW, headers=auth)
     assert overview.status_code == 200, overview.text
 
     leaves = await client.get(

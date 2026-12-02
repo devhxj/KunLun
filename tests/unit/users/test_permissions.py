@@ -50,13 +50,14 @@ def test_baseline_is_settings_group() -> None:
         if perm.assignable and perm.category in {"settings", "nav"}
     } == BASELINE_PERMISSIONS
     assert BASELINE_PERMISSIONS
+    assert "amoeba_edit" not in BASELINE_PERMISSIONS
     assert "experts" in BASELINE_PERMISSIONS
     assert "tasks" in BASELINE_PERMISSIONS
     assert "token_usage" in BASELINE_PERMISSIONS
 
 
 def test_categories_match_nav_groups() -> None:
-    allowed = {"settings", "control", "admin", "nav"}
+    allowed = {"settings", "control", "admin", "nav", "business"}
     for p in PERMISSIONS.values():
         assert p.category in allowed
     assert {k for k, p in PERMISSIONS.items() if p.category == "settings"} == {

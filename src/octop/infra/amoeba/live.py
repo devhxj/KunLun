@@ -6,13 +6,64 @@ import asyncio
 from collections.abc import Iterator, Sequence
 from datetime import date, datetime
 from math import isfinite
-from typing import Protocol
+from typing import Protocol, TypedDict
 from zoneinfo import ZoneInfo
 
 from octop.infra.amoeba import source
 from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
 from octop.infra.db.repos.amoeba import AmoebaMetricRow, BudgetRow, SnapshotRow
 from octop.infra.db.services import SharedServices
+
+
+class EmployeePay(TypedDict):
+    name: str
+    department_id: int
+    amount: float
+
+
+async def employee_top_five(
+    services: SharedServices, store: AmoebaSourceSettingsStore, scope: list[int], period: str
+) -> list[EmployeePay] | None:
+    """Monthly employee totals within visible stations; drill to the largest contributing station."""
+    if not scope:
+        return []
+    loop = asyncio.get_running_loop()
+    keys = await loop.run_in_executor(None, services.repos.department_repo.amoeba_unit_keys, scope)
+    connection = await loop.run_in_executor(None, store.board_connection)
+    if not connection or not keys:
+        return None
+    rows = await source.fetch_employee_pay(*connection, list(keys), period)
+    if rows is None:
+        return None
+    pay: dict[str, dict[int, float]] = {}
+    names: dict[str, str] = {}
+    for row in rows:
+        station = keys.get(str(row.get("unit_key", "")))
+        person, name, amount = row.get("employee_id"), row.get("name"), row.get("amount")
+        if (
+            station is None
+            or row.get("period") != period
+            or not isinstance(person, str)
+            or not person
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(amount, (int, float))
+            or isinstance(amount, bool)
+            or not isfinite(amount)
+        ):
+            continue
+        names[person] = name
+        stations = pay.setdefault(person, {})
+        stations[station] = stations.get(station, 0.0) + amount
+    top = sorted(pay, key=lambda person: (-sum(pay[person].values()), person))[:5]
+    return [
+        EmployeePay(
+            name=names[p],
+            amount=sum(pay[p].values()),
+            department_id=min(pay[p], key=lambda s: (-pay[p][s], s)),
+        )
+        for p in top
+    ]
 
 
 class BoardData(Protocol):
@@ -126,22 +177,34 @@ async def query_board_data(
     store: AmoebaSourceSettingsStore,
     department_ids: list[int],
     metrics: list[AmoebaMetricRow],
+    reporting_date: date | None = None,
+    range_start: date | None = None,
 ) -> tuple[BoardData, date | None]:
-    settings = await asyncio.to_thread(store.load)
-    if not settings.configured or not department_ids:
+    if not department_ids:
         return LiveBoardData([], []), None
     unit_keys = await asyncio.to_thread(
         services.repos.department_repo.amoeba_unit_keys, department_ids
     )
     if not unit_keys:
         return LiveBoardData([], []), None
-    token = await asyncio.to_thread(store.read_token) or ""
+    connection = await asyncio.to_thread(store.board_connection)
+    if connection is None:
+        return LiveBoardData([], []), None
+    url, token = connection
     today = datetime.now(ZoneInfo(services.config.default_timezone)).date()
-    start = date(today.year - 2, 1, 1).isoformat()
-    end = today.isoformat()
+    first_day = date(today.year - 2, 1, 1)
+    if reporting_date is not None:
+        if reporting_date.year < 2 or reporting_date > today:
+            return LiveBoardData([], []), None
+        first_day = date(reporting_date.year - 1, 1, 1)
+        if range_start is not None:
+            days = (reporting_date - range_start).days + 1
+            first_day = min(first_day, date.fromordinal(max(1, range_start.toordinal() - days)))
+    start = first_day.isoformat()
+    end = (reporting_date or today).isoformat()
     metric_keys = [metric.metric_key for metric in metrics if not metric.formula]
     data = await source.fetch_board_data(
-        settings.url,
+        url,
         token,
         unit_keys=list(unit_keys),
         metric_keys=metric_keys,
@@ -163,9 +226,9 @@ async def query_board_data(
             and isfinite(value)
         ):
             snapshots.append((dept, day, key, float(value)))
-    if not snapshots:
+    if not snapshots and reporting_date is None:
         return LiveBoardData([], []), None
-    asof = date.fromisoformat(max(row[1] for row in snapshots))
+    asof = reporting_date or date.fromisoformat(max(row[1] for row in snapshots))
     periods = [asof.strftime("%Y-%m"), str(asof.year)]
     budget_keys = [metric.metric_key for metric in metrics]
     budgets: list[BudgetRow] = []

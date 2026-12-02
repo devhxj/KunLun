@@ -29,7 +29,6 @@ import DepartmentAccountsPanel from "./DepartmentAccountsPanel";
 const groups = {
   organization: ["full_name", "enabled", "effective_date"],
   station: [
-    "code_path",
     "province_company_code",
     "province_company_name",
     "city_company_code",
@@ -38,6 +37,7 @@ const groups = {
     "area_name",
     "site_code",
     "site_name",
+    "code_path",
     "hos_code",
     "erp_code",
     "site_type",

@@ -427,7 +427,7 @@ export function resetSessionStoreForTests() {
   };
 }
 
-export function useSessions(agentId: string | null) {
+export function useSessions(agentId: string | null, rebind = true) {
   const { t } = useTranslation();
   syncStoreToAgent(agentId);
   const { sessions, loading, hasMore, loadingMore } = useSyncExternalStore(
@@ -612,9 +612,9 @@ export function useSessions(agentId: string | null) {
     };
     setModuleSessions((prev) => sortSessions([placeholder, ...prev]));
     const resolvedId = octopThreadsApi
-      .create(agentId)
+      .create(agentId, rebind ? undefined : { rebind: false })
       .then((created) => {
-        markPendingThread(created.thread_id);
+        if (rebind) markPendingThread(created.thread_id);
         const now = Math.floor(Date.now() / 1000);
         const session = toSession({
           thread_id: created.thread_id,
@@ -638,7 +638,7 @@ export function useSessions(agentId: string | null) {
         return "";
       });
     return { session: placeholder, resolvedId };
-  }, [agentId]);
+  }, [agentId, rebind]);
 
   const deleteSession = useCallback(
     async (id: string, compact: boolean) => {

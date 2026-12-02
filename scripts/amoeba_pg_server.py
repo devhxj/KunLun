@@ -310,6 +310,13 @@ def build_server(dsn: str, token: str, port: int) -> FastMCP:
             rows=detail.rows, asof=max((row.date for row in detail.rows), default=None)
         )
 
+    @mcp.tool(annotations=_READ, structured_output=False)
+    def amoeba_board_data_json(
+        unit_keys: StationKeys, metric_keys: MetricKeys, date_from: StartDay, date_to: EndDay
+    ) -> str:
+        """看板批量取数。将同一份已校验的看板数据作为单个 JSON 文本返回。"""
+        return amoeba_board_data(unit_keys, metric_keys, date_from, date_to).model_dump_json()
+
     @mcp.tool(annotations=_READ)
     def amoeba_budgets(
         unit_keys: list[str], metric_keys: list[str], periods: list[str]

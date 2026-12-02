@@ -1,10 +1,12 @@
-"""Materialize a SkillHub skillset into a global skill package."""
+"""Materialize market skills into a global skill package."""
 
 from __future__ import annotations
 
 import logging
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from octop.infra.agents.experts.skillhub_market import (
     SkillHubSkillset,
@@ -14,11 +16,18 @@ from octop.infra.agents.experts.skillhub_market import (
 )
 from octop.infra.db.repos.skill_packages import SkillPackageRow
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.market import PortalMarketError, get_market_expert, pick_localized
+from octop.infra.market.install import download_portal_expert
 from octop.infra.skills.install import valid_skillhub_icon_url
 from octop.infra.skills.skill_package_store import (
     SkillPackageStore,
     is_skill_package_name_conflict,
     raise_skill_package_name_taken,
+)
+from octop.infra.skills.skill_packages import (
+    SkillPackageError,
+    read_skill_directory,
+    validate_skill_slug,
 )
 from octop.infra.skills.skillhub_market import (
     SkillHubSkillNotFound,
@@ -71,18 +80,100 @@ def create_package_from_skillhub(
         skill_slugs,
         download_skill_files_fn,
     )
+    row = _persist_package(
+        store,
+        name=package_name,
+        description=package_description,
+        created_by=created_by,
+        icon_name=package_icon_name,
+        icon_url=package_icon_url,
+        shared=shared,
+        skill_files=skill_files,
+    )
+    return CreatePackageFromSkillHubResult(row=row, skipped_slugs=tuple(skipped_slugs))
+
+
+def create_package_from_portal(
+    store: SkillPackageStore,
+    *,
+    slug: str,
+    created_by: str,
+    locale: str,
+    name: str | None = None,
+    description: str | None = None,
+    icon_name: str | None = None,
+    icon_url: str | None = None,
+    shared: bool = False,
+) -> CreatePackageFromSkillHubResult:
+    """Import the skills bundled in an Octop expert market archive."""
+    item = get_market_expert(slug)
+    if item is None:
+        raise OctopError(ErrorCode.NOT_FOUND, "expert not found")
+    package_name = name if name is not None else pick_localized(item.get("label"), locale) or slug
+    if store.repo.get_by_name(package_name) is not None:
+        raise_skill_package_name_taken(package_name)
+
+    market_icon_url = item.get("icon_url")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        expert_id = download_portal_expert(slug, item.get("download_url"), root)
+        skills_dir = root / expert_id / "skills"
+        try:
+            skill_files = [
+                (validate_skill_slug(path.name), read_skill_directory(path))
+                for path in sorted(skills_dir.iterdir() if skills_dir.is_dir() else ())
+                if (path / "SKILL.md").is_file()
+            ]
+        except SkillPackageError as exc:
+            raise PortalMarketError("expert skill package is invalid") from exc
+    if not skill_files:
+        raise PortalMarketError("expert package has no skills")
+
+    if icon_url is None:
+        icon_url = ""
+        if isinstance(market_icon_url, str) and valid_skillhub_icon_url(market_icon_url):
+            icon_url = market_icon_url
+    return CreatePackageFromSkillHubResult(
+        row=_persist_package(
+            store,
+            name=package_name,
+            description=(
+                description
+                if description is not None
+                else pick_localized(item.get("description"), locale)
+            ),
+            created_by=created_by,
+            icon_name=icon_name if icon_name is not None else str(item.get("icon_name") or ""),
+            icon_url=icon_url,
+            shared=shared,
+            skill_files=skill_files,
+        ),
+    )
+
+
+def _persist_package(
+    store: SkillPackageStore,
+    *,
+    name: str,
+    description: str,
+    created_by: str,
+    icon_name: str,
+    icon_url: str,
+    shared: bool,
+    skill_files: list[tuple[str, SkillFiles]],
+) -> SkillPackageRow:
     try:
         row = store.create(
-            name=package_name,
-            description=package_description,
+            name=name,
+            description=description,
             created_by=created_by,
-            icon_name=package_icon_name,
-            icon_url=package_icon_url,
+            icon_name=icon_name,
+            icon_url=icon_url,
             shared=shared,
         )
     except Exception as exc:
         if is_skill_package_name_conflict(exc):
-            raise_skill_package_name_taken(package_name)
+            raise_skill_package_name_taken(name)
         raise
     try:
         for skill_slug, files in skill_files:
@@ -93,10 +184,7 @@ def create_package_from_skillhub(
     refreshed = store.repo.get(row.id)
     if refreshed is None:
         raise RuntimeError(f"skill package {row.id} missing after create")
-    return CreatePackageFromSkillHubResult(
-        row=refreshed,
-        skipped_slugs=tuple(skipped_slugs),
-    )
+    return refreshed
 
 
 def _download_skillset_skills(

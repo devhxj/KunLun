@@ -5,6 +5,9 @@
 .vscode
 *.md
 !README.md
+!docs/amoeba-board-sdk.md
+!src/octop/infra/agents/builtin_skills/amoeba-board-sdk/SKILL.md
+!src/octop/infra/agents/experts/library/amoeba-board-maintainer/SOUL.md
 
 # Python dev and cache
 __pycache__

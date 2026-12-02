@@ -13,6 +13,7 @@ import {
 import { EMPTY_CHAT_SESSION_KEY } from "../constants";
 
 interface UseChatNavigationParams {
+  embedded?: boolean;
   routeAgentId: string | undefined;
   threadId: string | undefined;
   resolvedAgentId: string | null | undefined;
@@ -28,6 +29,7 @@ interface UseChatNavigationParams {
 }
 
 export function useChatNavigation({
+  embedded = false,
   routeAgentId,
   threadId,
   resolvedAgentId,
@@ -47,36 +49,38 @@ export function useChatNavigation({
   const preferEmptyChatRef = useRef(false);
 
   useLayoutEffect(() => {
+    if (embedded) return;
     if (!(location.state as { newChat?: boolean } | null)?.newChat) return;
     preferEmptyChatRef.current = true;
     navigate(location.pathname, { replace: true, state: null });
-  }, [location.state, navigate, location.pathname]);
+  }, [embedded, location.state, navigate, location.pathname]);
 
   useEffect(() => {
     if (!resolvedAgentId) return;
     if (activeThreadId) {
       if (isPendingThread(activeThreadId)) return;
       void loadHistory(activeThreadId);
-    } else {
+    } else if (!embedded) {
       const emptySnap = chatStore.getSnapshot(EMPTY_CHAT_SESSION_KEY);
       if (emptySnap.messages.length === 0 && !emptySnap.isStreaming) {
         clearMessages();
       }
     }
-  }, [activeThreadId, resolvedAgentId, loadHistory, clearMessages]);
+  }, [activeThreadId, resolvedAgentId, loadHistory, clearMessages, embedded]);
 
   const markedAgentReadRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!resolvedAgentId) return;
+    if (embedded || !resolvedAgentId) return;
     if (markedAgentReadRef.current === resolvedAgentId) return;
     markedAgentReadRef.current = resolvedAgentId;
     void octopAgentsApi
       .markRead(resolvedAgentId)
       .then(() => refreshAgents({ silent: true }))
       .catch(() => {});
-  }, [resolvedAgentId, refreshAgents]);
+  }, [embedded, resolvedAgentId, refreshAgents]);
 
   useEffect(() => {
+    if (embedded) return;
     const refreshBadges = () => void refreshAgents({ silent: true });
     refreshBadges();
     const intervalId = window.setInterval(refreshBadges, 10_000);
@@ -88,7 +92,7 @@ export function useChatNavigation({
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [refreshAgents]);
+  }, [embedded, refreshAgents]);
 
   useEffect(() => {
     return chatStore.onStreamEvent((event) => {
@@ -119,6 +123,7 @@ export function useChatNavigation({
   const chatUrlStateRef = useRef<{ agentId?: string; threadId?: string }>({});
 
   useEffect(() => {
+    if (embedded) return;
     const prev = chatUrlStateRef.current;
     if (
       routeAgentId &&
@@ -132,10 +137,10 @@ export function useChatNavigation({
       clearMessages();
     }
     chatUrlStateRef.current = { agentId: routeAgentId, threadId };
-  }, [routeAgentId, threadId, navigate, clearMessages]);
+  }, [embedded, routeAgentId, threadId, navigate, clearMessages]);
 
   useEffect(() => {
-    if (sessionsLoading || prefillInputRef.current) return;
+    if (embedded || sessionsLoading || prefillInputRef.current) return;
     const agent = resolvedAgentId;
     if (!agent) return;
     if (threadId) {
@@ -158,6 +163,7 @@ export function useChatNavigation({
       navigate(`/chat/${agent}`, { replace: true });
     }
   }, [
+    embedded,
     sessions,
     sessionsLoading,
     threadId,
@@ -173,7 +179,7 @@ export function useChatNavigation({
   }, [resolvedAgentId]);
 
   useEffect(() => {
-    if (!resolvedAgentId || !threadId || sessionsLoading) return;
+    if (embedded || !resolvedAgentId || !threadId || sessionsLoading) return;
     if (isPendingThread(threadId)) {
       if (sessions.some((s) => s.id === threadId)) {
         clearPendingThread(threadId);
@@ -207,6 +213,7 @@ export function useChatNavigation({
       }
     });
   }, [
+    embedded,
     resolvedAgentId,
     threadId,
     sessions,

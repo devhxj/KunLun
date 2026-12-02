@@ -1,10 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Alert, Button, Modal, Skeleton, Space, Tag } from "antd";
+import { Alert, Button, Form, Input, Modal, Skeleton, Space, Tag } from "antd";
 import { FileChartColumn, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { amoebaApi, type AmoebaSharedBoard } from "../../api/modules/amoeba";
+import {
+  amoebaApi,
+  MAX_SHARED_BOARD_NAME_LENGTH,
+  type AmoebaSharedBoard,
+} from "../../api/modules/amoeba";
 import { EmptyState, OctopEmptyMascot } from "../../components/EmptyState";
 import SharedBoardEditor from "../../components/StaticBoard/SharedBoardEditor";
+import SharedBoardFileInput from "../../components/StaticBoard/SharedBoardFileInput";
 import SharedBoardPreview from "../../components/StaticBoard/SharedBoardPreview";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import PageShell from "../../layouts/PageShell";
@@ -15,7 +20,78 @@ import styles from "./index.module.less";
 
 type BoardAction =
   | { kind: "create" }
-  | { kind: "preview" | "audience" | "replace"; board: AmoebaSharedBoard };
+  | {
+      kind: "preview" | "audience" | "replace" | "rename";
+      board: AmoebaSharedBoard;
+    };
+
+function RenameBoard({
+  board,
+  onClose,
+  onSaved,
+}: {
+  board: AmoebaSharedBoard;
+  onClose: () => void;
+  onSaved: (board: AmoebaSharedBoard) => void;
+}) {
+  const { t } = useTranslation();
+  const [name, setName] = useState(board.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const canSave = Boolean(name.trim()) && name.trim() !== board.name;
+
+  const save = async () => {
+    if (!canSave || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      onSaved(await amoebaApi.renameBoard(board.id, name.trim()));
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("amoeba.sharedBoards.renameFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      title={t("common.rename")}
+      onCancel={onClose}
+      onOk={() => void save()}
+      closable={!busy}
+      maskClosable={!busy}
+      keyboard={!busy}
+      cancelButtonProps={{ disabled: busy }}
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !canSave }}
+      okText={t("common.save")}
+      cancelText={t("common.cancel")}
+    >
+      <Form layout="vertical" component="div">
+        <Form.Item
+          label={t("amoeba.sharedBoards.name")}
+          htmlFor="rename-board-name"
+          required
+        >
+          <Input
+            id="rename-board-name"
+            value={name}
+            maxLength={MAX_SHARED_BOARD_NAME_LENGTH}
+            disabled={busy}
+            onChange={(event) => setName(event.target.value)}
+            onPressEnter={() => void save()}
+          />
+        </Form.Item>
+      </Form>
+      {error && <Alert type="error" message={error} />}
+    </Modal>
+  );
+}
 
 function ReplaceBoardFile({
   board,
@@ -63,19 +139,16 @@ function ReplaceBoardFile({
       okText={t("common.save")}
       cancelText={t("common.cancel")}
     >
-      <p>
-        {t("amoeba.sharedBoards.replaceHint", { filename: board.filename })}
-      </p>
-      <input
-        type="file"
-        accept=".html,.htm"
-        aria-label={t("amoeba.sharedBoards.file")}
-        disabled={busy}
-        onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)}
-      />
-      {error && (
-        <Alert className={styles.replaceError} type="error" message={error} />
-      )}
+      <Form layout="vertical" component="div">
+        <SharedBoardFileInput
+          file={file}
+          disabled={busy}
+          hint={t("amoeba.sharedBoards.replaceHint", { name: board.name })}
+          onChange={setFile}
+          onError={setError}
+        />
+      </Form>
+      {error && <Alert type="error" message={error} />}
     </Modal>
   );
 }
@@ -116,7 +189,7 @@ export default function MyStaticBoardsPage() {
   const remove = (board: AmoebaSharedBoard) => {
     showConfirmModal({
       title: t("amoeba.sharedBoards.deleteTitle"),
-      content: board.filename,
+      content: board.name,
       okText: t("common.delete"),
       okType: "danger",
       cancelText: t("common.cancel"),
@@ -180,7 +253,7 @@ export default function MyStaticBoardsPage() {
                 className={styles.name}
                 onClick={() => setAction({ kind: "preview", board })}
               >
-                {board.filename}
+                {board.name}
               </Button>
               <span className={styles.meta}>
                 <Tag bordered={false}>
@@ -189,6 +262,8 @@ export default function MyStaticBoardsPage() {
                       ? "amoeba.sharedBoards.allViewers"
                       : board.visibility === "groups"
                       ? "resourceVisibility.groups"
+                      : board.visibility === "targeted"
+                      ? "amoeba.sharedBoards.targeted"
                       : "resourceVisibility.owner",
                   )}
                 </Tag>
@@ -198,6 +273,12 @@ export default function MyStaticBoardsPage() {
               </span>
             </div>
             <Space wrap size={4}>
+              <Button
+                type="text"
+                onClick={() => setAction({ kind: "rename", board })}
+              >
+                {t("common.rename")}
+              </Button>
               <Button
                 type="text"
                 onClick={() => setAction({ kind: "replace", board })}
@@ -239,6 +320,9 @@ export default function MyStaticBoardsPage() {
       <div aria-busy={loading}>{content}</div>
       {action?.kind === "create" && (
         <SharedBoardEditor onClose={close} onSaved={save} />
+      )}
+      {action?.kind === "rename" && (
+        <RenameBoard board={action.board} onClose={close} onSaved={save} />
       )}
       {action?.kind === "audience" && (
         <SharedBoardEditor

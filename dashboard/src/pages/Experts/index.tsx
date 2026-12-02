@@ -42,6 +42,7 @@ import TabLabel from "../../components/TabLabel";
 import StreamSetupGuide from "../../components/StreamSetupGuide/StreamSetupGuide";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { request } from "../../api/request";
+import { amoebaVersionsApi } from "../../api/modules/amoebaVersions";
 import {
   publishedExpertsApi,
   type PublishedExpert,
@@ -70,7 +71,7 @@ import {
 } from "../../utils/resourceAudience";
 import { ResourceAudienceFilter } from "../../components/ResourceAudienceFilter";
 import { apiErrorMessage } from "../../utils/apiError";
-import { navAllowed } from "../../utils/permissions";
+import { navAllowed, userCan } from "../../utils/permissions";
 import styles from "./index.module.less";
 
 type TabKey = "my" | "teams" | "market";
@@ -148,6 +149,28 @@ export default function ExpertsPage() {
   const searchNeedle = searchQuery.trim().toLowerCase();
   const [locationFilter, setLocationFilter] =
     useState<ExpertLocationFilter>("all");
+
+  const maintainerOwnerId =
+    activeTab === "my" && userCan(currentUser, "amoeba_edit")
+      ? currentUser?.id ?? null
+      : null;
+
+  useEffect(() => {
+    if (maintainerOwnerId === null) return;
+    let active = true;
+    void amoebaVersionsApi
+      .ensureMaintenanceExpert(false)
+      .then(() => {
+        if (active) return refreshAgents({ silent: true, force: true });
+      })
+      .catch((err: unknown) => {
+        if (active)
+          message.error(apiErrorMessage(err, t("experts.createFailed"), t));
+      });
+    return () => {
+      active = false;
+    };
+  }, [maintainerOwnerId, refreshAgents, t]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);

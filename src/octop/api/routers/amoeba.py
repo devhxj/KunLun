@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Form, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server, require_admin, require_permission
@@ -17,23 +18,54 @@ from octop.infra.amoeba.aggregate import (
     build_metric_detail,
     build_overview,
     build_unit_comparison,
+    build_unit_values,
 )
-from octop.infra.amoeba.builtin_metrics import ensure_builtin_metrics
+from octop.infra.amoeba.builtin_metrics import ensure_missing_metrics
 from octop.infra.amoeba.formula import FormulaError, formula_dependencies
+from octop.infra.amoeba.hierarchy import BoardHierarchy, BusinessLevel
 from octop.infra.amoeba.insights import build_insights
-from octop.infra.amoeba.live import query_board_data
+from octop.infra.amoeba.live import employee_top_five, query_board_data
 from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
 from octop.infra.amoeba.shared_boards import (
     MAX_HTML_BYTES,
+    BoardAudience,
+    BoardViewer,
     BoardVisibility,
     SharedBoard,
+    SharedBoardAccess,
     SharedBoardStore,
 )
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.users.groups import GroupAccess
+from octop.infra.users.identity import User
 from octop.infra.utils.locale import resolve_request_locale
 
 router = APIRouter()
+
+ReportingDate = Annotated[
+    date | None,
+    Query(
+        alias="asof",
+        description="Keep the reporting date of the parent dashboard when drilling into a unit.",
+    ),
+]
+
+
+ReportingPeriod = tuple[str, date | None, date | None]
+
+
+def _reporting_period(
+    dim: Literal["d", "m", "y", "range"] = "d",
+    reporting_date: ReportingDate = None,
+    range_start: Annotated[
+        date | None, Query(description="Inclusive start of a custom reporting period")
+    ] = None,
+) -> ReportingPeriod:
+    if dim == "range":
+        if range_start is None or reporting_date is None or range_start > reporting_date:
+            raise HTTPException(422, "Custom periods require range_start <= asof")
+    elif range_start is not None:
+        raise HTTPException(422, "range_start requires dim=range")
+    return dim, reporting_date, range_start
 
 
 def _run(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
@@ -44,10 +76,7 @@ def _run(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
 
 
 def _store(server: Any) -> AmoebaSourceSettingsStore:
-    services = server.services
-    return AmoebaSourceSettingsStore(
-        settings_repo=services.repos.settings_repo, secret_repo=services.repos.secret_repo
-    )
+    return AmoebaSourceSettingsStore.from_services(server.services)
 
 
 def _repo(server: Any) -> Any:
@@ -59,9 +88,7 @@ def _dept_repo(server: Any) -> Any:
 
 
 def _ensure_catalog(server: Any) -> None:
-    repo = _repo(server)
-    if not repo.list_metrics():
-        ensure_builtin_metrics(repo)
+    ensure_missing_metrics(_repo(server))
 
 
 def _visible_ids(user: Any, repo: Any) -> list[int] | None:
@@ -98,61 +125,100 @@ def _soft_host_models(server: Any) -> Any:
 # ---- board reads ---------------------------------------------------------
 
 
-class SharedBoardResponse(BaseModel):
-    id: str
-    filename: str
-    created_at: int
-    can_withdraw: bool
-    visibility: BoardVisibility
-    group_ids: tuple[str, ...]
-
-
 class SharedBoardAudience(BaseModel):
     visibility: BoardVisibility
-    group_ids: list[str] = Field(default_factory=list)
+    group_ids: tuple[str, ...] = ()
+    role_ids: tuple[str, ...] = Field(
+        default=(), description="Allowed account role IDs when visibility is targeted."
+    )
+    department_ids: tuple[DepartmentId, ...] = Field(
+        default=(), description="Allowed direct department memberships when visibility is targeted."
+    )
 
 
-class SharedBoardGroup(BaseModel):
+class SharedBoardResponse(SharedBoardAudience):
+    id: str
+    filename: str
+    name: str = Field(description="Display name of the dashboard.")
+    created_at: int
+    can_withdraw: bool
+
+
+class SharedBoardRename(BaseModel):
+    name: str = Field(description="New display name, 1 to 180 characters after trimming.")
+
+
+class SharedBoardNamedOption(BaseModel):
     id: str
     name: str
+
+
+class SharedBoardDepartmentOption(BaseModel):
+    department_id: int
+    parent_id: int | None
+    name: str
+
+
+class SharedBoardAudienceOptions(BaseModel):
+    roles: list[SharedBoardNamedOption]
+    departments: list[SharedBoardDepartmentOption]
 
 
 def _shared_board_store(server: Any) -> SharedBoardStore:
     return SharedBoardStore(server.services.paths.root / "amoeba-shared-boards")
 
 
-def _shared_board_response(board: SharedBoard, user: Any) -> SharedBoardResponse:
+def _shared_board_response(board: SharedBoard, user: User) -> SharedBoardResponse:
+    owned = board.owner_id == user.id
     return SharedBoardResponse(
         id=board.id,
         filename=board.filename,
+        name=board.name,
         created_at=board.created_at,
-        can_withdraw=user.is_admin or board.owner_id == user.id,
+        can_withdraw=user.is_admin or owned,
         visibility=board.visibility,
-        group_ids=board.group_ids if board.owner_id == user.id else (),
+        group_ids=board.group_ids if owned else (),
+        role_ids=board.role_ids if owned else (),
+        department_ids=board.department_ids if owned else (),
     )
-
-
-def _active_board_groups(server: Any, user_id: int) -> set[str]:
-    repos = server.services.repos
-    memberships = repos.user_group_member_repo.group_ids_for_user(user_id)
-    return {
-        group.user_group_id
-        for group in repos.user_group_repo.list_all()
-        if group.enabled and group.user_group_id in memberships
-    }
 
 
 @router.get("/shared-boards/groups", summary="List shareable user groups")
 async def list_shared_board_groups(
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
-) -> list[SharedBoardGroup]:
+) -> list[SharedBoardNamedOption]:
     groups = await _run(server.services.repos.user_group_repo.list_all)
     return [
-        SharedBoardGroup(id=group.user_group_id, name=group.name)
+        SharedBoardNamedOption(id=group.user_group_id, name=group.name)
         for group in groups
         if group.enabled
     ]
+
+
+@router.get("/shared-boards/audience-options", summary="List shareable roles and departments")
+async def shared_board_audience_options(
+    user: User = Depends(require_permission("amoeba")),
+    server: Any = Depends(get_server),
+) -> SharedBoardAudienceOptions:
+    """Return role labels and the department tree visible to this dashboard author."""
+    access = SharedBoardAccess(server.services.repos)
+    roles = await _run(access.shareable_roles)
+    departments = await _run(access.shareable_departments, user)
+    ids = {row.department_id for row in departments}
+    return SharedBoardAudienceOptions(
+        roles=[
+            SharedBoardNamedOption(id=row.user_role_id, name=row.user_role_name) for row in roles
+        ],
+        departments=[
+            SharedBoardDepartmentOption(
+                department_id=row.department_id,
+                parent_id=row.parent_id if row.parent_id in ids else None,
+                name=row.name,
+            )
+            for row in departments
+        ],
+    )
 
 
 @router.get("/shared-boards", summary="List static dashboards visible to the caller")
@@ -160,8 +226,7 @@ async def list_shared_boards(
     mine: bool = Query(
         False, description="Include only the caller's dashboards, including private ones"
     ),
-    user: Any = Depends(current_user),
-    _: Any = Depends(require_permission("amoeba")),
+    user: User = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> list[SharedBoardResponse]:
     boards = await _run(_shared_board_store(server).list)
@@ -169,32 +234,43 @@ async def list_shared_boards(
         return [
             _shared_board_response(board, user) for board in boards if board.owner_id == user.id
         ]
-    groups = await _run(_active_board_groups, server, user.id)
-    return [
-        _shared_board_response(board, user) for board in boards if board.visible_to(user.id, groups)
-    ]
+    viewer = await _run(SharedBoardAccess(server.services.repos).viewer, user)
+    return [_shared_board_response(board, user) for board in boards if board.visible_to(viewer)]
 
 
 @router.post("/shared-boards", status_code=201, summary="Share a static HTML dashboard")
 async def publish_shared_board(
     file: UploadFile,
     visibility: Annotated[BoardVisibility, Form()] = "all",
+    name: Annotated[str | None, Form(description="Display name. Defaults to the filename.")] = None,
     group_ids: Annotated[list[str] | None, Form()] = None,
-    user: Any = Depends(current_user),
-    _: Any = Depends(require_permission("amoeba")),
+    role_ids: Annotated[list[str] | None, Form(description="Repeated account role IDs")] = None,
+    department_ids: Annotated[
+        list[DepartmentId] | None, Form(description="Repeated direct department IDs")
+    ] = None,
+    user: User = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> SharedBoardResponse:
     """Save a UTF-8 HTML snapshot. Omitted visibility preserves the legacy shared default."""
-    access = GroupAccess(server.services.repos)
-    groups = await _run(access.validate_visibility, visibility, group_ids)
+    access = SharedBoardAccess(server.services.repos)
+    audience = await _run(
+        access.validate,
+        BoardAudience(
+            visibility=visibility,
+            group_ids=tuple(group_ids or ()),
+            role_ids=tuple(role_ids or ()),
+            department_ids=tuple(department_ids or ()),
+        ),
+        user,
+    )
     content = await file.read(MAX_HTML_BYTES + 1)
     board = await _run(
         _shared_board_store(server).create,
         file.filename or "",
         content,
         user.id,
-        visibility,
-        tuple(groups),
+        audience,
+        name,
     )
     return _shared_board_response(board, user)
 
@@ -207,11 +283,11 @@ async def publish_shared_board(
 )
 async def read_shared_board(
     board_id: UUID,
-    user: Any = Depends(require_permission("amoeba")),
+    user: User = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> Response:
-    groups = await _run(_active_board_groups, server, user.id)
-    content = await _run(_shared_board_store(server).read, board_id, user_id=user.id, groups=groups)
+    viewer = await _run(SharedBoardAccess(server.services.repos).viewer, user)
+    content = await _run(_shared_board_store(server).read, board_id, viewer)
     return Response(
         content=content,
         media_type="application/octet-stream",
@@ -227,7 +303,7 @@ async def read_shared_board(
 async def replace_shared_board_file(
     board_id: UUID,
     file: UploadFile,
-    user: Any = Depends(require_permission("amoeba")),
+    user: User = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> SharedBoardResponse:
     """Replace an owned dashboard's file while keeping its identity and audience."""
@@ -238,21 +314,32 @@ async def replace_shared_board_file(
     return _shared_board_response(board, user)
 
 
+@router.put("/shared-boards/{board_id}/name", summary="Rename a static dashboard")
+async def rename_shared_board(
+    board_id: UUID,
+    body: SharedBoardRename,
+    user: User = Depends(require_permission("amoeba")),
+    server: Any = Depends(get_server),
+) -> SharedBoardResponse:
+    """Update the display name of a dashboard owned by the caller."""
+    board = await _run(_shared_board_store(server).set_name, board_id, user.id, body.name)
+    return _shared_board_response(board, user)
+
+
 @router.patch("/shared-boards/{board_id}", summary="Change a dashboard's sharing audience")
 async def update_shared_board_audience(
     board_id: UUID,
     body: SharedBoardAudience,
-    user: Any = Depends(require_permission("amoeba")),
+    user: User = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> SharedBoardResponse:
-    access = GroupAccess(server.services.repos)
-    groups = await _run(access.validate_visibility, body.visibility, body.group_ids)
+    access = SharedBoardAccess(server.services.repos)
+    audience = await _run(access.validate, BoardAudience(**body.model_dump()), user)
     board = await _run(
         _shared_board_store(server).set_visibility,
         board_id,
         user.id,
-        body.visibility,
-        tuple(groups),
+        audience,
     )
     return _shared_board_response(board, user)
 
@@ -260,18 +347,15 @@ async def update_shared_board_audience(
 @router.delete("/shared-boards/{board_id}", status_code=204, summary="Withdraw a shared dashboard")
 async def withdraw_shared_board(
     board_id: UUID,
-    user: Any = Depends(current_user),
-    _: Any = Depends(require_permission("amoeba")),
+    user: User = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> Response:
-    groups = await _run(_active_board_groups, server, user.id) if user.is_admin else set()
-    await _run(
-        _shared_board_store(server).remove,
-        board_id,
-        user_id=user.id,
-        admin=user.is_admin,
-        groups=groups,
+    viewer = (
+        await _run(SharedBoardAccess(server.services.repos).viewer, user)
+        if user.is_admin
+        else BoardViewer(user)
     )
+    await _run(_shared_board_store(server).remove, board_id, viewer)
     return Response(status_code=204)
 
 
@@ -305,19 +389,71 @@ async def get_tree(
     return {"departments": nodes, "restricted": visible is not None}
 
 
+class BusinessUnit(BaseModel):
+    department_id: int
+    parent_id: int | None = Field(description="Nearest visible business-level ancestor")
+    name: str
+    level: BusinessLevel
+
+
+class EmployeePayRow(BaseModel):
+    name: str
+    department_id: int = Field(
+        description="Visible station with the largest share of this employee's payout"
+    )
+    amount: float = Field(description="Monthly payout across visible stations, in yuan")
+
+
+@router.get(
+    "/employee-ranking", summary="Monthly top five employees by payout in the visible scope"
+)
+async def get_employee_ranking(
+    period: str = Query(
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Reporting month (YYYY-MM)"
+    ),
+    dept: DepartmentId | None = None,
+    user: Any = Depends(current_user),
+    _: Any = Depends(require_permission("amoeba")),
+    server: Any = Depends(get_server),
+) -> list[EmployeePayRow] | None:
+    """Null means the MCP source does not provide employee pay data."""
+    departments = await _run(_dept_repo(server).list_all)
+    scope = await _run(
+        _scope_ids, user=user, repo=_repo(server), dept=dept, departments=departments
+    )
+    rows = await employee_top_five(server.services, _store(server), scope, period)
+    return None if rows is None else [EmployeePayRow(**row) for row in rows]
+
+
+@router.get("/hierarchy", summary="List the viewer's four-level business organization")
+async def get_hierarchy(
+    user: Any = Depends(current_user),
+    _: Any = Depends(require_permission("amoeba")),
+    server: Any = Depends(get_server),
+) -> list[BusinessUnit]:
+    departments = await _run(_dept_repo(server).list_all)
+    visible = await _run(_visible_ids, user, _repo(server))
+    hierarchy = BoardHierarchy(departments, None if visible is None else set(visible))
+    return [BusinessUnit(**node) for node in hierarchy.nodes()]
+
+
 @router.get(
     "/overview",
     summary="Board payload for one department scope",
     description="Rolled-up KPI cards for the visible department scope, with an optional core-metric comparison of reporting units.",
 )
 async def get_overview(
+    period: Annotated[ReportingPeriod, Depends(_reporting_period)],
     dept: DepartmentId | None = Query(default=None, description="Department id to drill into"),
-    dim: Literal["d", "m", "y"] = Query(default="d"),
     include_comparison: bool = Query(default=False, description="Include core metrics by unit"),
+    include_unit_values: bool = Query(
+        default=False, description="Include period values by business-level descendant for ranking"
+    ),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    dim, reporting_date, range_start = period
     repo = _repo(server)
     await _run(_ensure_catalog, server)
     departments = await _run(_dept_repo(server).list_all)
@@ -325,11 +461,19 @@ async def get_overview(
     if not scope:
         return {"asof": None, "dim": dim, "period_days": 0, "groups": [], "metrics": {}}
     metrics = await _run(repo.list_metrics)
-    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
+    data, asof = await query_board_data(
+        server.services, _store(server), scope, metrics, reporting_date, range_start
+    )
     if asof is None:
         return {"asof": None, "dim": dim, "period_days": 0, "groups": [], "metrics": {}}
     overview = await _run(
-        build_overview, data, department_ids=scope, metrics=metrics, asof=asof, dim=dim
+        build_overview,
+        data,
+        department_ids=scope,
+        metrics=metrics,
+        asof=asof,
+        dim=dim,
+        range_start=range_start,
     )
     if include_comparison:
         overview["comparison"] = await _run(
@@ -341,6 +485,19 @@ async def get_overview(
             metrics=metrics,
             asof=asof,
             dim=dim,
+            range_start=range_start,
+        )
+    if include_unit_values:
+        overview["unit_values"] = await _run(
+            build_unit_values,
+            data,
+            department_ids=scope,
+            departments=departments,
+            department_id=dept,
+            metrics=metrics,
+            asof=asof,
+            dim=dim,
+            range_start=range_start,
         )
     return cast(dict[str, Any], overview)
 
@@ -352,19 +509,22 @@ async def get_overview(
 )
 async def get_metric_detail(
     metric_key: str,
+    period: Annotated[ReportingPeriod, Depends(_reporting_period)],
     dept: DepartmentId | None = Query(default=None),
-    dim: Literal["d", "m", "y"] = Query(default="d"),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    dim, reporting_date, range_start = period
     repo = _repo(server)
     departments = await _run(_dept_repo(server).list_all)
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
     if not scope:
         raise OctopError(ErrorCode.NOT_FOUND, "no data in scope")
     metrics = await _run(repo.list_metrics)
-    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
+    data, asof = await query_board_data(
+        server.services, _store(server), scope, metrics, reporting_date, range_start
+    )
     if asof is None:
         raise OctopError(ErrorCode.NOT_FOUND, "no data in scope")
     detail = await _run(
@@ -376,6 +536,7 @@ async def get_metric_detail(
         metric_key=metric_key,
         asof=asof,
         dim=dim,
+        range_start=range_start,
     )
     if detail is None:
         raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
@@ -385,23 +546,32 @@ async def get_metric_detail(
 @router.get("/summary", summary="AI summary lines for the board (rule fallback)")
 async def get_summary(
     request: Request,
+    period: Annotated[ReportingPeriod, Depends(_reporting_period)],
     dept: DepartmentId | None = Query(default=None),
-    dim: Literal["d", "m", "y"] = Query(default="d"),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    dim, reporting_date, range_start = period
     repo = _repo(server)
     departments = await _run(_dept_repo(server).list_all)
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
     if not scope:
         return {"lead": "", "items": []}
     metrics = await _run(repo.list_metrics)
-    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
+    data, asof = await query_board_data(
+        server.services, _store(server), scope, metrics, reporting_date, range_start
+    )
     if asof is None:
         return {"lead": "", "items": []}
     overview = await _run(
-        build_overview, data, department_ids=scope, metrics=metrics, asof=asof, dim=dim
+        build_overview,
+        data,
+        department_ids=scope,
+        metrics=metrics,
+        asof=asof,
+        dim=dim,
+        range_start=range_start,
     )
     names = {d.department_id: d.name for d in departments if d.department_id in set(scope)}
     org_name = names.get(dept, "") if dept is not None else next(iter(names.values()), "")
@@ -421,13 +591,14 @@ async def get_summary(
     description="Value, delta and share per leaf department in scope — the peer-comparison view.",
 )
 async def get_leaves(
+    period: Annotated[ReportingPeriod, Depends(_reporting_period)],
     metric: str = Query(default="oil"),
     dept: DepartmentId | None = Query(default=None),
-    dim: Literal["d", "m", "y"] = Query(default="d"),
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    dim, reporting_date, range_start = period
     repo = _repo(server)
     await _run(_ensure_catalog, server)
     metrics = await _run(repo.list_metrics)
@@ -437,7 +608,9 @@ async def get_leaves(
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
     if not scope:
         return {"rows": []}
-    data, asof = await query_board_data(server.services, _store(server), scope, metrics)
+    data, asof = await query_board_data(
+        server.services, _store(server), scope, metrics, reporting_date, range_start
+    )
     if asof is None:
         return {"rows": []}
     rows = await _run(
@@ -449,6 +622,7 @@ async def get_leaves(
         metric_key=metric,
         asof=asof,
         dim=dim,
+        range_start=range_start,
     )
     if rows is None:
         raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
@@ -468,7 +642,7 @@ class AmoebaSourceResponse(BaseModel):
 class AmoebaSourceBody(BaseModel):
     enabled: bool = False
     url: str = Field(default="", description="MCP source base URL (streamable HTTP)")
-    token: str | None = Field(default=None, description="Bearer token; omit to keep")
+    token: str | None = Field(default=None, description="Bearer token for the exact source URL")
 
 
 def _source_response(cfg: Any) -> AmoebaSourceResponse:
@@ -505,7 +679,7 @@ async def put_source(
 
 class AmoebaSourceTestBody(BaseModel):
     url: str | None = None
-    token: str | None = None
+    token: str | None = Field(default=None, description="Bearer token for the exact source URL")
 
 
 @router.post("/source/test", summary="Probe the MCP source and its tools")
@@ -514,14 +688,7 @@ async def test_source(
     _: Any = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    store = _store(server)
-    stored = await _run(store.load)
-    url = body.url or stored.url
-    token = body.token
-    if token is None:
-        token = await _run(store.read_token) or ""
-    if not url:
-        raise OctopError(ErrorCode.SLASH_BAD_ARGS, "url is required")
+    url, token = await _run(_store(server).probe_connection, body.url, body.token)
     return await amoeba_source.probe_source(url, token)
 
 

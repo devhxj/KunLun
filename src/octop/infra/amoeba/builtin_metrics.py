@@ -8,7 +8,7 @@ other metric keys and the ``{{days}}`` placeholder for the in-progress day count
 
 from __future__ import annotations
 
-from octop.infra.db.repos.amoeba import AmoebaMetricRow
+from octop.infra.db.repos.amoeba import AmoebaMetricRow, AmoebaRepo
 
 # Board group layout: ordered metric keys per category (a key may appear in more
 # than one group, e.g. profit is both a core KPI and the last benefit card).
@@ -17,7 +17,7 @@ CORE_METRIC_KEYS = ("oil", "ng", "kwh", "rev", "profit", "dis")
 BUILTIN_GROUP_LAYOUT: list[tuple[str, list[str]]] = [
     ("core", list(CORE_METRIC_KEYS)),
     ("category", ["gas", "die", "lng", "cng", "chgpergun", "chgfee"]),
-    ("profit", ["gasgp", "nonoilgp", "tonnonoilgp", "nggp", "chggp", "profit"]),
+    ("profit", ["gasgp", "nonoilgp", "tonnonoilgp", "nggp", "chggp", "neogp", "profit"]),
     ("pay", ["pay", "oilPay", "nonPay"]),
     (
         "discount",
@@ -25,6 +25,7 @@ BUILTIN_GROUP_LAYOUT: list[tuple[str, list[str]]] = [
             "dis_gas",
             "dis_die",
             "dis_non",
+            "dis_onoff",
             "dis1",
             "dis2",
             "dis3",
@@ -268,6 +269,18 @@ BUILTIN_METRICS: list[AmoebaMetricRow] = [
         note_en="(fee − loss − channel) / 1.13",
         sort=5,
     ),
+    _m(
+        "neogp",
+        "新能源毛利",
+        "New energy gross profit",
+        unit="元",
+        category="profit",
+        format="money",
+        formula="nggp+chggp",
+        note_zh="天然气毛利 + 充电毛利",
+        note_en="Natural gas plus charging gross profit",
+        sort=6,
+    ),
     # ---- instant pay incentives ----
     _m(
         "pay",
@@ -305,6 +318,17 @@ BUILTIN_METRICS: list[AmoebaMetricRow] = [
         sort=3,
     ),
     # ---- discount rollups and items ----
+    _m(
+        "dis_onoff",
+        "油非一体折扣",
+        "Cross-business discounts",
+        unit="元",
+        category="discount",
+        format="money",
+        formula="d5g+d5n+d7n+d8n",
+        note_zh="3.0 优惠券、洗车与组合营销，已计入分类合计",
+        note_en="Coupons, car washes and bundles, already included in the category totals",
+    ),
     _m(
         "dis_gas",
         "汽油折扣",
@@ -543,12 +567,18 @@ __all__ = [
     "BUILTIN_METRICS",
     "RAW_METRIC_KEYS",
     "ensure_builtin_metrics",
+    "ensure_missing_metrics",
 ]
 
 
 def ensure_builtin_metrics(repo: object) -> None:
     """Seed/refresh builtin metrics into the catalog (idempotent)."""
-    from octop.infra.db.repos.amoeba import AmoebaRepo
-
     assert isinstance(repo, AmoebaRepo)
     repo.upsert_builtin_metrics(BUILTIN_METRICS)
+
+
+def ensure_missing_metrics(repo: AmoebaRepo) -> None:
+    existing = {m.metric_key for m in repo.list_metrics(include_disabled=True)}
+    missing = [m for m in BUILTIN_METRICS if m.metric_key not in existing]
+    if missing:
+        repo.upsert_builtin_metrics(missing)

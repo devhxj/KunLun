@@ -196,6 +196,38 @@ def test_inject_gateway_tools_skips_empty_host_configs() -> None:
     agent.inject_mcp_tools.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_post_start_syncs_board_sdk_for_dedicated_maintainer(
+    manager: AgentManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from tests.support.fakes import FakeHarnessAgent
+
+    from octop.infra.agents.experts.amoeba_maintainer import (
+        AMOEBA_BOARD_MAINTAINER_TEMPLATE,
+        amoeba_board_maintainer_id,
+    )
+
+    monkeypatch.setattr(manager, "_connector_uid_for", lambda _: None)
+    cfg = SimpleNamespace(mcp_server_configs={})
+    for name, agent_id in (("maintainer", amoeba_board_maintainer_id(1)), ("copy", "copy")):
+        ws_path = tmp_path / name
+        ws_path.mkdir()
+        workspace = FakeHarnessAgent(workspace_dir=ws_path, virtual_mode=False).workspace
+        agent = SimpleNamespace(config=cfg, workspace=workspace, is_bootstrapped=lambda: True)
+        row = replace(_row(agent_id=agent_id), template_name=AMOEBA_BOARD_MAINTAINER_TEMPLATE)
+
+        await manager._post_start_agent(row, agent, cfg)
+
+        assert (ws_path / "_builtin_skills/skill-manager/SKILL.md").is_file()
+        sdk_path = ws_path / "_builtin_skills/amoeba-board-sdk/amoeba-board-template.tsx"
+        if name == "maintainer":
+            assert "export default function Board" in sdk_path.read_text(encoding="utf-8")
+        else:
+            assert not sdk_path.exists()
+
+
 def test_default_mcp_servers_empty_for_team_host(manager: AgentManager) -> None:
     from dataclasses import replace as dc_replace
 

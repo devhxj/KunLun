@@ -112,14 +112,18 @@ function fallbackActiveId(
 /**
  * Shared chat dock with tabbed file list / file viewers / browser / terminal.
  */
-export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
+export function useChatDockPanel(
+  isMobile: boolean,
+  agentId?: string | null,
+  persist = true,
+) {
   const [dockOpen, setDockOpen] = useState(false);
   const [dockMode, setDockMode] = useState<PanelMode>(loadPanelMode);
   const [openTabs, setOpenTabs] = useState<DockTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<DockTabId | null>(null);
   const { panelSizes, isResizing, handleResizeStart } = usePanelResize(
     loadPanelSizes(),
-    persistPanelSizes,
+    persist ? persistPanelSizes : () => {},
   );
 
   // File paths and browser sessions are agent-scoped. Only wipe tabs when
@@ -351,12 +355,13 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
   );
 
   useEffect(() => {
+    if (!persist) return;
     try {
       localStorage.setItem(PANEL_MODE_KEY, dockMode);
     } catch {
       /* ignore */
     }
-  }, [dockMode]);
+  }, [dockMode, persist]);
 
   const activeTab =
     openTabs.find((t) => t.id === activeTabId) ?? openTabs[0] ?? null;

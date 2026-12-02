@@ -12,7 +12,11 @@ from octop.infra.amoeba.aggregate import (
     resolve_asof,
     rolled_values,
 )
-from octop.infra.amoeba.builtin_metrics import ensure_builtin_metrics
+from octop.infra.amoeba.builtin_metrics import (
+    BUILTIN_METRICS,
+    ensure_builtin_metrics,
+    ensure_missing_metrics,
+)
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.amoeba import AmoebaRepo
@@ -70,6 +74,31 @@ def test_rolled_values_derives_and_rejects_zero_division(tmp_path: Path) -> None
     empty = rolled_values(amoeba, [ids["st1"]], metrics, "2020-01-01", "2020-01-02", 1)
     assert empty["chgfee"] is None
     assert empty["gas"] is None
+
+
+def test_new_report_metrics_backfill_an_existing_catalog_without_resetting_edits(
+    tmp_path: Path,
+) -> None:
+    db = SqlitePool(tmp_path / "legacy.db")
+    run_migrations(db)
+    repo = AmoebaRepo(db)
+    additions = {"neogp", "dis_onoff"}
+    repo.upsert_builtin_metrics([m for m in BUILTIN_METRICS if m.metric_key not in additions])
+    repo.update_metric("gas", {"enabled": False, "name_zh": "自定义名称"})
+    ensure_missing_metrics(repo)
+    ensure_missing_metrics(repo)
+    gas = repo.get_metric("gas")
+    assert gas is not None and not gas.enabled and gas.name_zh == "自定义名称"
+    station = DepartmentRepo(db).create("测试站", None)
+    assert station is not None
+    day = "2026-11-10"
+    inputs = {"nggp": 70, "chggp": 30, "d5g": 1, "d5n": 2, "d7n": 4, "d8n": 8}
+    repo.upsert_snapshots(
+        [(station.department_id, day, key, value) for key, value in inputs.items()]
+    )
+    vals = rolled_values(repo, [station.department_id], repo.list_metrics(), day, day, 1)
+    assert (vals["neogp"], vals["dis_onoff"]) == (100, 15)
+    db.close()
 
 
 def test_sparse_source_keeps_missing_inputs_blank_and_reported_zero_visible(tmp_path: Path) -> None:
@@ -144,7 +173,11 @@ def test_build_overview_windows_and_groups(tmp_path: Path) -> None:
         ]
     )
     amoeba.upsert_budgets(
-        [(ids["st1"], "2026-11", "gas", 6000.0), (ids["st2"], "2026-11", "gas", 3000.0)]
+        [
+            (ids["st1"], "2026-11", "gas", 6000.0),
+            (ids["st2"], "2026-11", "gas", 3000.0),
+            (ids["st1"], "2026", "gas", 12000.0),
+        ]
     )
     asof = resolve_asof(amoeba)
     assert asof == date(2026, 11, 11)
@@ -153,6 +186,8 @@ def test_build_overview_windows_and_groups(tmp_path: Path) -> None:
     overview = build_overview(amoeba, department_ids=scope, metrics=metrics, asof=asof, dim="d")
 
     gas = overview["metrics"]["gas"]
+    assert gas["budgets"] == {"m": 9000.0, "y": 12000.0}
+    assert gas["previous_year"] == 400.0
     assert gas["dims"]["d"] == 125.0  # 100 + 25
     assert gas["dims"]["m"] == 275.0  # month-to-date = both days
     assert gas["dims"]["y"] == 275.0  # year-to-date covers this year only

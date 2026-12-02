@@ -15,6 +15,8 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from octop.i18n import tr
+
 logger = logging.getLogger(__name__)
 
 _LOCK_NAMES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
@@ -475,10 +477,8 @@ async def uninstall_browser_stream(*, locale: str = "en") -> AsyncIterator[str]:
     Does **not** touch the user's system Chrome/Chromium, and does **not**
     delete ``~/.octop/browser-profiles`` or leftover ``~/.harness-browser`` data.
 
-    ``locale`` is reserved for future i18n of log lines.
     """
-    _ = locale
-    yield _sse({"log": "Closing Octop browser sessions…"})
+    yield _sse({"log": tr("browser.closing_sessions", locale)})
     closed = await _close_harness_registry()
     if closed:
         yield _sse({"log": f"Closed {closed} in-process session(s)."})
@@ -488,7 +488,7 @@ async def uninstall_browser_stream(*, locale: str = "en") -> AsyncIterator[str]:
     # Chrome windows the user opened themselves.
     profiles_root = _profiles_root()
     if profiles_root.is_dir():
-        yield _sse({"log": "Stopping Octop-managed browser processes…"})
+        yield _sse({"log": tr("browser.stopping_processes", locale)})
         for child in sorted(profiles_root.iterdir()):
             if child.is_dir() and not child.name.startswith("."):
                 await asyncio.to_thread(pkill_chrome_profile, child)

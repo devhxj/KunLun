@@ -38,7 +38,7 @@ def test_migrate_v28_metric_aggregation(tmp_path: Path, already_has_agg: bool) -
     run_migrations(db)
 
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 34
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 35
     assert {row.metric_key: row.agg for row in AmoebaRepo(db).list_metrics()} == {
         "invcost": "last",
         "custom": "last" if already_has_agg else "sum",

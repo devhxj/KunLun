@@ -22,7 +22,11 @@ const NAV_PERMISSION_CHIPS: readonly {
     labelKey: "nav.tokenUsage",
     permissions: ["token_usage"],
   },
-  { key: "amoeba", labelKey: "nav.amoeba", permissions: ["amoeba"] },
+  {
+    key: "amoeba",
+    labelKey: "nav.amoeba",
+    permissions: ["amoeba", "amoeba_edit"],
+  },
   {
     key: "personalization",
     labelKey: "nav.personalization",
@@ -133,7 +137,13 @@ const NAV_PERMISSION_CHIPS: readonly {
   },
 ];
 
-const DEFAULT_UNGROUPED = ["chat", "experts", "tasks", "token-usage"] as const;
+const DEFAULT_UNGROUPED = [
+  "chat",
+  "experts",
+  "tasks",
+  "amoeba",
+  "token-usage",
+] as const;
 
 const DEFAULT_GROUPS: readonly { id: string; items: readonly string[] }[] = [
   {

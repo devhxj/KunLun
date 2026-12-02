@@ -52,13 +52,13 @@ async function fetchServerTimezone(): Promise<string> {
 
 /** Server timezone from config.json `default_timezone` (via GET /api/settings/timezone). */
 export function useServerTimezone(): string {
-  const [timezone, setTimezone] = useState(
-    cachedTimezone ?? DEFAULT_SERVER_TIMEZONE,
-  );
+  return useResolvedServerTimezone() ?? DEFAULT_SERVER_TIMEZONE;
+}
 
+export function useResolvedServerTimezone(): string | null {
+  const [timezone, setTimezone] = useState(cachedTimezone);
   useEffect(() => {
     void fetchServerTimezone().then(setTimezone);
   }, []);
-
   return timezone;
 }

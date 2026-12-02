@@ -150,6 +150,9 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 
 COPY src/ ./src/
+COPY docs/amoeba-board-sdk.md docs/amoeba-board-sdk.d.ts docs/amoeba-board-template.tsx ./docs/
+COPY dashboard/src/pages/Amoeba/index.tsx ./dashboard/src/pages/Amoeba/index.tsx
+COPY dashboard/src/pages/Amoeba/versions/BoardV2.tsx ./dashboard/src/pages/Amoeba/versions/BoardV2.tsx
 COPY --from=frontend-builder /build/src/octop/dashboard/ ./src/octop/dashboard/
 
 COPY .env.example ./

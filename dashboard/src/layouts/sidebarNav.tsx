@@ -70,9 +70,9 @@ export const SIDEBAR_NAV_KEYS = [
   "chat",
   "experts",
   "tasks",
-  "token-usage",
   "amoeba",
   "my-static-boards",
+  "token-usage",
   "personalization",
   "channels",
   "connectors",
@@ -179,14 +179,6 @@ export function buildNavSections(
       labelKey: "nav.tasks",
     });
   }
-  if (navAllowed(user, "token-usage")) {
-    topItems.push({
-      key: "token-usage",
-      path: "/token-usage",
-      icon: <Activity size={iconSize} strokeWidth={iconStroke} />,
-      labelKey: "nav.tokenUsage",
-    });
-  }
   if (navAllowed(user, "amoeba")) {
     topItems.push({
       key: "amoeba",
@@ -199,6 +191,14 @@ export function buildNavSections(
       path: "/my-static-boards",
       icon: <FileChartColumn size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.myStaticBoards",
+    });
+  }
+  if (navAllowed(user, "token-usage")) {
+    topItems.push({
+      key: "token-usage",
+      path: "/token-usage",
+      icon: <Activity size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.tokenUsage",
     });
   }
   const sections: NavSection[] = [{ items: topItems }];

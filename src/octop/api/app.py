@@ -116,7 +116,7 @@ def build_app(server: OctopServer) -> FastAPI:
     )
 
     app = FastAPI(
-        title="Octop API",
+        title="昆仑 API",
         version="0.1.0",
         description=API_DESCRIPTION,
         openapi_url="/api/openapi.json" if enable_api_docs else None,
@@ -173,6 +173,7 @@ def build_app(server: OctopServer) -> FastAPI:
         agent_tools,
         agents,
         amoeba,
+        amoeba_versions,
         app_config,
         auth,
         auth_device,
@@ -258,6 +259,7 @@ def build_app(server: OctopServer) -> FastAPI:
             _RouterMount(user_groups.router, "/api/user-groups", ["users"]),
             _RouterMount(departments.router, "/api/departments", ["users"]),
             _RouterMount(amoeba.router, "/api/amoeba", ["amoeba"]),
+            _RouterMount(amoeba_versions.router, "/api/amoeba", ["amoeba"]),
             _RouterMount(users.router, "/api/users", ["users"]),
             _RouterMount(agents.router, "/api/agents", ["agents"]),
             _RouterMount(agent_tools.router, "/api", ["agents"]),
@@ -337,7 +339,7 @@ def build_app(server: OctopServer) -> FastAPI:
         async def api_docs() -> HTMLResponse:
             return get_scalar_api_reference(
                 openapi_url=app.openapi_url,
-                title="Octop API",
+                title="昆仑 API",
             )
 
     if enable_dashboard:

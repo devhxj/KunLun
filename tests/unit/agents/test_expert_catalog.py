@@ -277,6 +277,23 @@ def test_bundled_ops_engineer_is_the_terminal_expert() -> None:
     assert "SOUL.md" in expert.prompt_files
 
 
+def test_bundled_amoeba_maintainer_has_localized_profile_and_sdk_workflow() -> None:
+    from octop.infra.agents.experts.catalog import ExpertCatalog, default_library_root
+
+    catalog = ExpertCatalog(default_library_root())
+    catalog.refresh()
+    maintainer = catalog.get("amoeba-board-maintainer")
+    assert maintainer is not None
+    assert catalog.is_bundled(maintainer.summary.id)
+    assert maintainer.summary.label_zh == "三级看板维护"
+    assert maintainer.summary.label_en == "Amoeba Board Maintainer"
+    assert maintainer.prompt_files == ["SOUL.md"]
+    files = catalog.read_file_contents(maintainer.summary.id)
+    soul = next(item["content"] for item in files if item["name"] == "SOUL.md")
+    assert "`amoeba-board-sdk`" in soul
+    assert "看板编辑者负责提交版本、审阅源码、运行预览和发布" in soul
+
+
 def test_expert_quick_prompts_from_manifest(tmp_path: Path) -> None:
     from octop.infra.agents.experts.catalog import ExpertCatalog
 

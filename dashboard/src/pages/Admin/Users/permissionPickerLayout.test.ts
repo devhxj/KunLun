@@ -334,6 +334,20 @@ describe("buildPermissionPickerGroups", () => {
     ).toBe(true);
   });
 
+  it("offers viewing and editing together under the dashboard", () => {
+    expect(
+      summarize(null, [
+        { key: "amoeba", label: "View" },
+        { key: "amoeba_edit", label: "Edit" },
+      ])[0]?.blocks,
+    ).toContainEqual({
+      kind: "page",
+      id: "amoeba",
+      title: "nav.amoeba",
+      keys: ["amoeba", "amoeba_edit"],
+    });
+  });
+
   it("puts an unmapped permission in Other", () => {
     const groups = summarize(null, [
       ...CATALOG,

@@ -14,6 +14,8 @@ from octop.infra.crypto.sealed_repos import (
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.amoeba import AmoebaRepo
+from octop.infra.db.repos.amoeba_board_versions import AmoebaBoardVersionRepo
+from octop.infra.db.repos.amoeba_source import AmoebaSourceRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.auth_challenges import AuthChallengeRepo
 from octop.infra.db.repos.backends import BackendRepo
@@ -91,6 +93,8 @@ class RepoBundle:
     profile_avatar_repo: ProfileAvatarRepo
     control_file_repo: ControlFileRepo
     amoeba_repo: AmoebaRepo
+    amoeba_source_repo: AmoebaSourceRepo
+    amoeba_board_version_repo: AmoebaBoardVersionRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -133,6 +137,8 @@ class RepoBundle:
             profile_avatar_repo=ProfileAvatarRepo(db),
             control_file_repo=ControlFileRepo(db),
             amoeba_repo=AmoebaRepo(db),
+            amoeba_source_repo=AmoebaSourceRepo(db),
+            amoeba_board_version_repo=AmoebaBoardVersionRepo(db),
         )
 
 

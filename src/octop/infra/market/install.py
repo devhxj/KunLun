@@ -46,17 +46,21 @@ def install_portal_expert(slug: str, cache_root: Path) -> PortalExpertInstall | 
         return None
     if item is None:
         return None
-    url = item.get("download_url")
-    if not isinstance(url, str) or not market_http.is_market_archive_url(url):
-        raise PortalMarketError("expert package url is missing")
-    payload = market_http.fetch_bytes(url, limit=market_http.MAX_ARCHIVE_BYTES)
-    expert_id = _install_zip(payload, cache_root, slug)
+    expert_id = download_portal_expert(slug, item.get("download_url"), cache_root)
     icon = item.get("icon_url")
     return PortalExpertInstall(
         slug=slug,
         expert_id=expert_id,
         icon_url=icon if isinstance(icon, str) and icon else None,
     )
+
+
+def download_portal_expert(slug: str, url: object, target_root: Path) -> str:
+    """Download and validate a catalog archive, then materialize it under the target root."""
+    if not valid_id(slug) or not isinstance(url, str) or not market_http.is_market_archive_url(url):
+        raise PortalMarketError("expert package url or id is invalid")
+    payload = market_http.fetch_bytes(url, limit=market_http.MAX_ARCHIVE_BYTES)
+    return _install_zip(payload, target_root, slug)
 
 
 def _install_zip(payload: bytes, cache_root: Path, slug: str) -> str:

@@ -19,6 +19,15 @@ export const workspaceApi = {
       `/workspace/tree-children?path=${encodeURIComponent(path)}`,
     ),
 
+  listAgentWorkspaceDirectory: (agentId: string, path: string) =>
+    request<Array<{ path: string; is_dir?: boolean }>>(
+      withFromWorkspace(
+        `/agents/${encodeURIComponent(
+          agentId,
+        )}/workspace/tree?path=${encodeURIComponent(path)}`,
+      ),
+    ),
+
   readFileContent: (path: string) =>
     request<WorkspaceFileContent>(
       `/workspace/file?path=${encodeURIComponent(path)}`,

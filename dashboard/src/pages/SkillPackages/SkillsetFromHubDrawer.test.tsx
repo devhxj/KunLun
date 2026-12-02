@@ -90,6 +90,7 @@ describe("<SkillsetFromHubDrawer />", () => {
     await waitFor(() => {
       expect(packagesApi.fromSkillHub).toHaveBeenCalledWith({
         slug: "writing",
+        source: "portal",
       });
       expect(onCreated).toHaveBeenCalledWith(createdPackage);
     });

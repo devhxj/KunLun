@@ -23,7 +23,8 @@
     "noUncheckedSideEffectImports": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@kunlun/board": ["src/pages/Amoeba/versions/sdk.tsx"]
     }
   },
   "include": ["src"],

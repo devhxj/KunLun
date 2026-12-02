@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { TFunction } from "i18next";
 import { useNavigate } from "react-router-dom";
 import type { ChatAttachment, UserComposerContext } from "./useChat";
@@ -20,6 +20,12 @@ import {
 import { parseSkillSlugsInText } from "../utils/skillSlash";
 
 interface UseChatSendParams {
+  embedded?: {
+    onThreadChange: (id: string | null) => void;
+    prepareSend?: (threadId: string, text: string) => Promise<string>;
+    onSendError: (error: unknown, text: string) => void;
+    onPreparing: (value: boolean) => void;
+  };
   resolvedAgentId: string | null | undefined;
   activeThreadId: string | null;
   selectedModel: string | null;
@@ -72,6 +78,7 @@ export type ChatSendOverrides = {
 };
 
 export function useChatSend({
+  embedded,
   resolvedAgentId,
   activeThreadId,
   selectedModel,
@@ -90,6 +97,7 @@ export function useChatSend({
   t,
 }: UseChatSendParams) {
   const navigate = useNavigate();
+  const preparing = useRef(false);
 
   /** @returns false when the send was rejected before starting a turn. */
   const handleSend = useCallback(
@@ -98,7 +106,9 @@ export function useChatSend({
       attachments?: ChatAttachment[],
       overrides?: ChatSendOverrides,
     ): boolean => {
-      const agent = overrides?.agentId ?? resolvedAgentId;
+      const agent = embedded
+        ? resolvedAgentId
+        : overrides?.agentId ?? resolvedAgentId;
       if (!agent) {
         message.warning(t("chat.pickAgent", "请先选择一个 Agent"));
         return false;
@@ -142,9 +152,9 @@ export function useChatSend({
           ? overrides.modelRef
           : resolveTurnModelRef(modelSelection, defaultModel);
 
-      const runSend = (tid: string) => {
+      const runSend = (tid: string, content = trimmed) => {
         sendMessage(
-          trimmed,
+          content,
           "",
           agent,
           attachments,
@@ -164,6 +174,39 @@ export function useChatSend({
 
       const targetThreadId =
         overrides?.threadId !== undefined ? overrides.threadId : activeThreadId;
+
+      if (embedded) {
+        if (preparing.current) return false;
+        if (targetThreadId && !embedded.prepareSend) {
+          runSend(targetThreadId);
+          return true;
+        }
+        preparing.current = true;
+        embedded.onPreparing(true);
+        void (async () => {
+          try {
+            const id = targetThreadId || (await createSession().resolvedId);
+            if (!id)
+              throw new Error(
+                t("chat.createSessionFailed", "创建会话失败，请重试"),
+              );
+            if (!targetThreadId) {
+              embedded.onThreadChange(id);
+              if (policy) syncSessionHitlPolicy(id, policy);
+            }
+            const content = embedded.prepareSend
+              ? await embedded.prepareSend(id, trimmed)
+              : trimmed;
+            runSend(id, content);
+          } catch (error) {
+            embedded.onSendError(error, trimmed);
+          } finally {
+            preparing.current = false;
+            embedded.onPreparing(false);
+          }
+        })();
+        return true;
+      }
 
       if (targetThreadId) {
         if (isPendingThread(targetThreadId)) {
@@ -222,6 +265,7 @@ export function useChatSend({
     },
     [
       activeThreadId,
+      embedded,
       sendMessage,
       createSession,
       navigate,
@@ -241,6 +285,7 @@ export function useChatSend({
   );
 
   useEffect(() => {
+    if (embedded) return;
     const consumePending = () => {
       const raw = localStorage.getItem("octop.pendingChatMessage");
       if (!raw) return;
@@ -305,7 +350,7 @@ export function useChatSend({
     window.addEventListener("octop:pending-chat-message", handler);
     return () =>
       window.removeEventListener("octop:pending-chat-message", handler);
-  }, [handleSend, activeThreadId, onAutoRecordingStarted, t]);
+  }, [embedded, handleSend, activeThreadId, onAutoRecordingStarted, t]);
 
   return { handleSend };
 }

@@ -572,6 +572,29 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   );
 }
 
+export function FixedAgentProvider({
+  agentId,
+  children,
+}: {
+  agentId: string;
+  children: ReactNode;
+}) {
+  const parent = useAgent();
+  const value = useMemo(
+    () => ({
+      ...parent,
+      activeAgentId: agentId,
+      activeAgent:
+        parent.agents.find((agent) => agent.agent_id === agentId) ?? null,
+      setActiveAgent: () => {},
+    }),
+    [parent, agentId],
+  );
+  return (
+    <AgentContext.Provider value={value}>{children}</AgentContext.Provider>
+  );
+}
+
 export function useAgent(): AgentContextValue {
   return useContext(AgentContext);
 }

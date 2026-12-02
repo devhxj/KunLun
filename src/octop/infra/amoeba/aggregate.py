@@ -18,6 +18,7 @@ from typing import cast
 
 from octop.infra.amoeba.builtin_metrics import BUILTIN_GROUP_LAYOUT, CORE_METRIC_KEYS
 from octop.infra.amoeba.formula import evaluate_formula, formula_dependencies
+from octop.infra.amoeba.hierarchy import BoardHierarchy
 from octop.infra.amoeba.live import BoardData
 from octop.infra.db.repos.amoeba import AmoebaMetricRow, AmoebaRepo
 from octop.infra.db.repos.departments import DepartmentRow
@@ -32,8 +33,12 @@ def resolve_asof(repo: AmoebaRepo) -> date | None:
     return date.fromisoformat(latest) if latest else None
 
 
-def _window(asof: date, dim: str) -> tuple[str, str, int]:
+def _window(asof: date, dim: str, range_start: date | None = None) -> tuple[str, str, int]:
     """``(date_from, date_to, in_progress_days)`` for the requested dimension."""
+    if dim == "range":
+        if range_start is None or range_start > asof:
+            raise ValueError("range_start must be on or before asof")
+        return range_start.isoformat(), asof.isoformat(), (asof - range_start).days + 1
     if dim == "d":
         return asof.isoformat(), asof.isoformat(), 1
     if dim == "m":
@@ -43,7 +48,18 @@ def _window(asof: date, dim: str) -> tuple[str, str, int]:
     return start.isoformat(), asof.isoformat(), asof.timetuple().tm_yday
 
 
-def _prev_window(asof: date, dim: str) -> tuple[str, str, int] | None:
+def _prev_window(
+    asof: date, dim: str, range_start: date | None = None
+) -> tuple[str, str, int] | None:
+    if dim == "range" and range_start is not None:
+        days = (asof - range_start).days + 1
+        if days >= range_start.toordinal():
+            return None
+        return (
+            (range_start - timedelta(days=days)).isoformat(),
+            (range_start - timedelta(days=1)).isoformat(),
+            days,
+        )
     if dim == "d":
         prev = asof - timedelta(days=1)
         return prev.isoformat(), prev.isoformat(), 1
@@ -192,28 +208,29 @@ def build_overview(
     metrics: list[AmoebaMetricRow],
     asof: date,
     dim: str,
+    range_start: date | None = None,
 ) -> dict[str, object]:
     """Assemble the full board payload for one department scope."""
     visible = [m for m in metrics if m.enabled and m.category != "hidden"]
+    periods = (*DIMS, "range") if dim == "range" else DIMS
     window_values = {
-        d: rolled_values(repo, department_ids, metrics, *_window(asof, d)) for d in DIMS
+        d: rolled_values(repo, department_ids, metrics, *_window(asof, d, range_start))
+        for d in periods
     }
     baselines = {
         period: rolled_values(repo, department_ids, metrics, *window)
-        for period in ("d", "y")
-        if (window := _prev_window(asof, period)) is not None
+        for period in periods
+        if (window := _prev_window(asof, period, range_start)) is not None
     }
     visible_keys = [metric.metric_key for metric in visible]
     monthly_budgets = repo.sum_budgets(department_ids, visible_keys, asof.strftime("%Y-%m"))
-    budget_period = _budget_period(asof, dim)
-    budgets = (
-        repo.sum_budgets(department_ids, visible_keys, budget_period)
-        if dim == "y" and budget_period
-        else monthly_budgets
-        if dim == "m"
-        else {}
+    yearly_budgets = repo.sum_budgets(department_ids, visible_keys, str(asof.year))
+    budgets = yearly_budgets if dim == "y" else monthly_budgets if dim == "m" else {}
+    spark_from = (
+        range_start.isoformat()
+        if range_start
+        else (asof - timedelta(days=SPARK_DAYS - 1)).isoformat()
     )
-    spark_from = (asof - timedelta(days=SPARK_DAYS - 1)).isoformat()
     spark_to = asof.isoformat()
     sparks = _series_for_keys(
         repo, department_ids, metrics, spark_from, spark_to, [m.metric_key for m in visible]
@@ -221,7 +238,7 @@ def build_overview(
 
     cards: dict[str, dict[str, object]] = {}
     for m in visible:
-        values = {period: window_values[period].get(m.metric_key) for period in DIMS}
+        values = {period: window_values[period].get(m.metric_key) for period in periods}
         value = values[dim]
         budget = budgets.get(m.metric_key)
         comparisons = {
@@ -239,13 +256,15 @@ def build_overview(
         card = _card(
             m,
             values,
-            delta_pct=comparisons[dim] if dim != "m" else None,
-            delta_kind={"d": "mom", "y": "yoy"}.get(dim),
+            delta_pct=comparisons.get(dim) if dim != "m" else None,
+            delta_kind={"d": "mom", "y": "yoy", "range": "previous_period"}.get(dim),
             budget_value=budget,
             budget_pct=budget_pct,
             spark=sparks.get(m.metric_key),
         )
         card["comparisons"] = comparisons
+        card["budgets"] = {"m": monthly_budget, "y": yearly_budgets.get(m.metric_key)}
+        card["previous_year"] = baselines["y"].get(m.metric_key)
         cards[m.metric_key] = card
 
     known = set(cards)
@@ -270,14 +289,37 @@ def build_overview(
                 if g["category"] == category:
                     existing_keys = cast(list[str], g["metric_keys"])
                     g["metric_keys"] = [*existing_keys, *keys]
-    _, _, days = _window(asof, dim)
+    start, _, days = _window(asof, dim, range_start)
     return {
         "asof": asof.isoformat(),
+        "period_start": start,
         "dim": dim,
         "period_days": days,
         "groups": groups,
         "metrics": cards,
     }
+
+
+def build_unit_values(
+    repo: BoardData,
+    *,
+    department_ids: list[int],
+    departments: list[DepartmentRow],
+    department_id: int | None,
+    metrics: list[AmoebaMetricRow],
+    asof: date,
+    dim: str,
+    range_start: date | None = None,
+) -> dict[int, dict[str, float]]:
+    """Rank any visible metric using the same period and roll-up as its overview card."""
+    hierarchy = BoardHierarchy(departments, set(department_ids))
+    visible = {m.metric_key for m in metrics if m.enabled and m.category != "hidden"}
+    window = _window(asof, dim, range_start)
+    rows = {}
+    for unit, members in hierarchy.members_by_unit(department_id).items():
+        values = rolled_values(repo, members, metrics, *window)
+        rows[unit] = {k: v for k, v in values.items() if k in visible and v is not None}
+    return rows
 
 
 def build_unit_comparison(
@@ -289,6 +331,7 @@ def build_unit_comparison(
     metrics: list[AmoebaMetricRow],
     asof: date,
     dim: str,
+    range_start: date | None = None,
 ) -> dict[str, object]:
     """Compare reporting branches while preserving both missing values and recorded zeroes."""
     definition = {m.metric_key: m for m in metrics}
@@ -314,7 +357,7 @@ def build_unit_comparison(
     if department_id is None and len(roots) == 1:
         department_id = roots[0]
     units = children.get(department_id, [])
-    date_from, date_to, days = _window(asof, dim)
+    date_from, date_to, days = _window(asof, dim, range_start)
 
     def row(unit: int, member_ids: list[int]) -> dict[str, object] | None:
         raw = _raw_window_values(repo, member_ids, wanted, date_from, date_to)
@@ -356,16 +399,19 @@ def build_metric_detail(
     metric_key: str,
     asof: date,
     dim: str,
+    range_start: date | None = None,
 ) -> dict[str, object] | None:
     """Metric drawer payload: dims, comparisons, trend and per-leaf ranking."""
     metric = next((m for m in metrics if m.metric_key == metric_key), None)
     if metric is None:
         return None
     wanted = _closure_for(metric, metrics)
+    periods = (*DIMS, "range") if dim == "range" else DIMS
     window_values = {
-        d: rolled_values(repo, department_ids, wanted, *_window(asof, d)) for d in DIMS
+        d: rolled_values(repo, department_ids, wanted, *_window(asof, d, range_start))
+        for d in periods
     }
-    prev = _prev_window(asof, dim)
+    prev = _prev_window(asof, dim, range_start)
     prev_values = rolled_values(repo, department_ids, wanted, *prev) if prev else {}
     budget_period = _budget_period(asof, dim)
     budgets = (
@@ -373,7 +419,11 @@ def build_metric_detail(
         if budget_period
         else {}
     )
-    trend_from = (asof - timedelta(days=TREND_DAYS - 1)).isoformat()
+    trend_from = (
+        range_start.isoformat()
+        if range_start
+        else (asof - timedelta(days=TREND_DAYS - 1)).isoformat()
+    )
     trend = _series_for_keys(
         repo, department_ids, wanted, trend_from, asof.isoformat(), [metric.metric_key]
     ).get(metric.metric_key, [])
@@ -383,7 +433,7 @@ def build_metric_detail(
     if children:
         # Rank leaves by the metric itself: sum each leaf's raw closure, then
         # evaluate the formula per leaf (ratio metrics stay per-leaf correct).
-        date_from, date_to, rank_days = _window(asof, dim)
+        date_from, date_to, rank_days = _window(asof, dim, range_start)
         names = {d.department_id: d.name for d in departments}
         ranked: list[tuple[int, str, float]] = []
         for dept in children:
@@ -401,11 +451,11 @@ def build_metric_detail(
         delta_pct, delta_kind = None, None
     else:
         delta_pct = _delta(value, prev_values.get(metric.metric_key))
-        delta_kind = "mom" if dim == "d" else "yoy"
+        delta_kind = {"d": "mom", "y": "yoy", "range": "previous_period"}[dim]
     return {
         "metric": _card(
             metric,
-            {d: window_values[d].get(metric.metric_key) for d in DIMS},
+            {d: window_values[d].get(metric.metric_key) for d in periods},
             delta_pct=delta_pct,
             delta_kind=delta_kind,
             budget_value=budget,
@@ -426,6 +476,7 @@ def build_leaf_wall(
     metric_key: str,
     asof: date,
     dim: str,
+    range_start: date | None = None,
 ) -> list[dict[str, object]] | None:
     """Per-leaf comparison wall: value, delta and share for one metric.
 
@@ -436,8 +487,8 @@ def build_leaf_wall(
     if metric is None:
         return None
     wanted = _closure_for(metric, metrics)
-    date_from, date_to, days = _window(asof, dim)
-    prev = _prev_window(asof, dim)
+    date_from, date_to, days = _window(asof, dim, range_start)
+    prev = _prev_window(asof, dim, range_start)
     names = {d.department_id: d.name for d in departments}
     leaves = _leaf_scope(departments, department_ids)
     if not leaves:

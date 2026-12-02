@@ -146,17 +146,20 @@ class AgentRepo:
         knowledge_base_ids: str | None = None,
         mcp_servers: str | None = None,
         kind: str = "expert",
-    ) -> str:
+        last_state: str | None = None,
+        ignore_id_conflict: bool = False,
+    ) -> str | None:
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team", "managed"} else "expert"
         with self._db.transaction() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO agents(agent_id, user_id, name, description, "
                 "persona_mbti, default_model, system_prompt, enabled, config_json, icon, "
                 "template_name, color, icon_name, icon_url, skill_package_ids, "
                 "published_expert_id, welcome_message, knowledge_base_ids, mcp_servers, "
-                "kind, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "kind, created_at, updated_at, last_state) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                + (" ON CONFLICT (agent_id) DO NOTHING" if ignore_id_conflict else ""),
                 (
                     agent_id,
                     user_id,
@@ -179,8 +182,11 @@ class AgentRepo:
                     agent_kind,
                     ts,
                     ts,
+                    last_state,
                 ),
             )
+            if cursor.rowcount == 0:
+                return None
         return agent_id
 
     def get(self, agent_id: str) -> AgentRow | None:

@@ -119,7 +119,8 @@ export default defineConfig(({ mode }) => {
                 id.includes("highlight.js")
               )
                 return undefined;
-              if (id.includes("lucide-react")) return "vendor-icons";
+              // The board runtime uses the full Lucide namespace. Let Rollup
+              // keep runtime-only icons out of the entry's shared icon chunk.
               if (
                 id.includes("i18next") ||
                 id.includes("ahooks") ||

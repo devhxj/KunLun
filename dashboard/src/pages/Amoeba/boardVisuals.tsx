@@ -76,6 +76,17 @@ const METRIC_TONES: Record<string, Tone> = {
   gas: "orange",
   gasgp: "orange",
   dis_gas: "orange",
+  dis_onoff: "violet",
+  neogp: "teal",
+  dis1: "orange",
+  dis2: "blue",
+  dis3: "teal",
+  dis4: "gold",
+  dis5: "rose",
+  dis6: "violet",
+  dis7: "orange",
+  dis8: "blue",
+  dis9: "teal",
   lossrate: "orange",
   guntimes: "orange",
   gunvol: "orange",
@@ -182,6 +193,7 @@ export const QUICK_ICONS: Record<string, LucideIcon> = {
   nonFuelPerTonne: ShoppingBag,
   conversion: ArrowRightLeft,
   oilBudget: Target,
+  discountBudget: Target,
   monthlyPay: Wallet,
 };
 
@@ -311,16 +323,21 @@ export function MeterList({
   parts,
   format,
   locale,
+  reportedTotal,
 }: {
   title: string;
   parts: Part[];
   format: string;
   locale: string;
+  reportedTotal?: number | null;
 }) {
   const { t } = useTranslation();
   const rows = [...parts].sort((a, b) => b.value - a.value);
   const max = Math.max(0, ...rows.map((row) => row.value));
-  const total = rows.reduce((sum, row) => sum + Math.max(0, row.value), 0);
+  const total =
+    reportedTotal === undefined
+      ? rows.reduce((sum, row) => sum + Math.max(0, row.value), 0)
+      : reportedTotal;
   if (!rows.length) return null;
   return (
     <div className={styles.mix}>
@@ -345,7 +362,7 @@ export function MeterList({
               {formatMetricValue(row.value, format, "", locale)}
             </b>
             <small title={t("amoeba.charts.share")}>
-              {total > 0 && row.value > 0
+              {total != null && total > 0 && row.value >= 0
                 ? `${percentOf(row.value, total).toFixed(1)}%`
                 : "—"}
             </small>
@@ -425,18 +442,24 @@ export function TrendExplorer({
   cards,
   locale,
   nameOf,
+  selectedKey,
+  onSelect,
 }: {
   cards: AmoebaMetricCard[];
   locale: string;
   nameOf: (card: AmoebaMetricCard) => string;
+  selectedKey?: string;
+  onSelect?: (key: string) => void;
 }) {
   const { t } = useTranslation();
   const plottable = cards.filter((card) =>
     card.spark.some((point) => point.value != null),
   );
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const active =
-    plottable.find((card) => card.metric_key === activeKey) ?? plottable[0];
+  const selected = plottable.find(
+    (card) => card.metric_key === (selectedKey ?? activeKey),
+  );
+  const active = selected ?? (selectedKey == null ? plottable[0] : undefined);
   const data = useMemo(
     () => (active ? withMovingAverage(active.spark) : []),
     [active],
@@ -477,7 +500,7 @@ export function TrendExplorer({
               aria-selected={selected}
               className={cx(styles.trendTab, selected && styles.trendTabOn)}
               style={toneStyle(toneOf(card.metric_key))}
-              onClick={() => setActiveKey(card.metric_key)}
+              onClick={() => (onSelect ?? setActiveKey)(card.metric_key)}
             >
               <MetricIcon card={card} size={14} badge />
               <span>{nameOf(card)}</span>

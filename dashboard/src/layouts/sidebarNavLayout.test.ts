@@ -38,9 +38,9 @@ describe("sidebarNavLayout", () => {
       "chat",
       "experts",
       "tasks",
-      "token-usage",
       "amoeba",
       "my-static-boards",
+      "token-usage",
     ]);
     expect(editor.groups.map((group) => group.id)).toEqual([
       "settings",

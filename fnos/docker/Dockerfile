@@ -100,6 +100,9 @@ WORKDIR /app
 # 仅改源码时可复用此层缓存（用 uv pip 安装，避免 uv.lock 冻结冲突）
 COPY pyproject.toml README.md LICENSE ./
 COPY src/ ./src/
+COPY docs/amoeba-board-sdk.md docs/amoeba-board-sdk.d.ts docs/amoeba-board-template.tsx ./docs/
+COPY dashboard/src/pages/Amoeba/index.tsx ./dashboard/src/pages/Amoeba/index.tsx
+COPY dashboard/src/pages/Amoeba/versions/BoardV2.tsx ./dashboard/src/pages/Amoeba/versions/BoardV2.tsx
 COPY --from=frontend-builder /build/src/octop/dashboard/ ./src/octop/dashboard/
 
 COPY deploy/docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

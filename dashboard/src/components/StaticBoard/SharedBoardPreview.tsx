@@ -6,15 +6,16 @@ import { message } from "../../utils/antdMessage";
 import { saveBlobAsFile } from "../../utils/saveBlobAsFile";
 import styles from "./index.module.less";
 
-// The preview has an opaque origin, no scripts and no external subresources.
-const previewHead = `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri about:"><base href="about:srcdoc">`;
+// Self-contained dashboards can render inline scripts and nested srcdoc views.
+// Keep the iframe on an opaque origin and restrict resources to the document.
+const previewHead = `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src about:; form-action 'none'; base-uri about:"><base href="about:srcdoc">`;
 
 export default function SharedBoardPreview({
   board,
   onClose,
 }: {
   board: AmoebaSharedBoard;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const { t } = useTranslation();
   const [html, setHtml] = useState<string | null>(null);
@@ -49,10 +50,25 @@ export default function SharedBoardPreview({
     }
   };
 
+  const preview = failed ? (
+    <Alert type="error" message={t("amoeba.sharedBoards.loadFailed")} />
+  ) : html === null ? (
+    <Spin />
+  ) : (
+    <iframe
+      className={styles.frame}
+      referrerPolicy="no-referrer"
+      sandbox="allow-scripts"
+      srcDoc={previewHead + html}
+      title={board.name}
+    />
+  );
+  if (!onClose) return preview;
+
   return (
     <Modal
       open
-      title={board.filename}
+      title={board.name}
       width={1120}
       onCancel={onClose}
       footer={
@@ -65,19 +81,7 @@ export default function SharedBoardPreview({
         </Button>
       }
     >
-      {failed ? (
-        <Alert type="error" message={t("amoeba.sharedBoards.loadFailed")} />
-      ) : html === null ? (
-        <Spin />
-      ) : (
-        <iframe
-          className={styles.frame}
-          referrerPolicy="no-referrer"
-          sandbox=""
-          srcDoc={previewHead + html}
-          title={board.filename}
-        />
-      )}
+      {preview}
     </Modal>
   );
 }

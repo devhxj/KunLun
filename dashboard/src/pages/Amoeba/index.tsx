@@ -1,23 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Alert,
-  Button,
-  Empty,
-  Input,
-  Modal,
-  Segmented,
-  Table,
-  Tree,
-} from "antd";
-import type { DataNode } from "antd/es/tree";
+import { Alert, Button, Empty, Table } from "antd";
 import { Area, AreaChart, ResponsiveContainer, YAxis } from "recharts";
-import {
-  ChevronRight,
-  FolderUp,
-  MapPin,
-  Network,
-  RefreshCw,
-} from "lucide-react";
+import { ChevronRight, FolderUp, MapPin, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import cx from "classnames";
@@ -32,7 +16,9 @@ import {
   type AmoebaOverview,
   type AmoebaSharedBoard,
 } from "../../api/modules/amoeba";
+import { BoardPeriodPicker, useBoardPeriod } from "./BoardPeriod";
 import MetricDrawer from "./MetricDrawer";
+import OrganizationPicker from "./OrganizationPicker";
 import PumpjackLoader from "./PumpjackLoader";
 import SharedBoards from "./SharedBoards";
 import {
@@ -57,64 +43,22 @@ import styles from "./index.module.less";
 
 const DIM_OPTIONS = ["d", "m", "y"] as const;
 
+function displayPeriods(dim: AmoebaDim): readonly AmoebaDim[] {
+  return dim === "range" ? ["range", ...DIM_OPTIONS] : DIM_OPTIONS;
+}
+
 const COMPARISON_LABELS = {
   d: "amoeba.mom",
   m: "amoeba.budget",
   y: "amoeba.yoy",
+  range: "amoeba.previousPeriod",
 } as const;
 
 /** Fuel volumes split in the 分品类 section, in validated colour order. */
 const FUEL_MIX_KEYS = ["gas", "die", "lng", "cng"] as const;
 /** Gross-margin lines compared in the 效益 section. */
 const MARGIN_KEYS = ["gasgp", "nonoilgp", "nggp", "chggp"] as const;
-const DISCOUNT_ROLLUPS = ["dis_gas", "dis_die", "dis_non"];
-
-/* ------------------------------------------------------------------ tree -- */
-
-interface TreeEntry extends AmoebaDepartmentNode {
-  title: string;
-  key: number;
-  children: TreeEntry[];
-}
-
-function buildTree(
-  departments: AmoebaDepartmentNode[],
-  filter: string,
-): { tree: TreeEntry[]; rootKeys: React.Key[] } {
-  const byParent = new Map<number | null, AmoebaDepartmentNode[]>();
-  for (const node of departments) {
-    const list = byParent.get(node.parent_id) ?? [];
-    list.push(node);
-    byParent.set(node.parent_id, list);
-  }
-  const wanted = filter.trim().toLowerCase();
-  const keep = new Set<number>();
-  if (wanted) {
-    for (const node of departments) {
-      if (node.name.toLowerCase().includes(wanted)) {
-        keep.add(node.department_id);
-        let cursor = node.parent_id;
-        while (cursor) {
-          keep.add(cursor);
-          cursor =
-            departments.find((d) => d.department_id === cursor)?.parent_id ??
-            null;
-        }
-      }
-    }
-  }
-  const convert = (parent: number | null): TreeEntry[] =>
-    (byParent.get(parent) ?? [])
-      .filter((node) => !wanted || keep.has(node.department_id))
-      .map((node) => ({
-        ...node,
-        key: node.department_id,
-        title: node.name,
-        children: convert(node.department_id),
-      }));
-  const tree = convert(null);
-  return { tree, rootKeys: tree.map((n) => n.key) };
-}
+const DISCOUNT_ROLLUPS = ["dis_gas", "dis_die", "dis_non", "dis_onoff"];
 
 /* ------------------------------------------------------------- fragments -- */
 
@@ -149,7 +93,13 @@ function DeltaTag({ card }: { card: AmoebaMetricCard }) {
         {formatDelta(card.delta_pct)}
         <small>
           {" "}
-          {card.delta_kind === "yoy" ? t("amoeba.yoy") : t("amoeba.mom")}
+          {t(
+            card.delta_kind === "previous_period"
+              ? "amoeba.previousPeriod"
+              : card.delta_kind === "yoy"
+              ? "amoeba.yoy"
+              : "amoeba.mom",
+          )}
         </small>
       </span>
     );
@@ -221,6 +171,7 @@ function KpiCard({
   note,
   locale,
   onClick,
+  selected,
 }: {
   card: AmoebaMetricCard;
   dim: AmoebaDim;
@@ -228,6 +179,7 @@ function KpiCard({
   note: string;
   locale: string;
   onClick: () => void;
+  selected?: boolean;
 }) {
   const { t } = useTranslation();
   const compactNumber = new Intl.NumberFormat(locale, {
@@ -251,6 +203,7 @@ function KpiCard({
       className={cx(styles.card, styles.kpi)}
       style={toneStyle(toneOf(card.metric_key))}
       onClick={onClick}
+      aria-pressed={selected}
     >
       <div className={styles.kpiTop}>
         <MetricIcon card={card} size={16} badge />
@@ -337,6 +290,7 @@ function TriCard({
   locale,
   note,
   onClick,
+  selected,
 }: {
   card: AmoebaMetricCard;
   dim: AmoebaDim;
@@ -344,6 +298,7 @@ function TriCard({
   locale: string;
   note?: string;
   onClick: () => void;
+  selected?: boolean;
 }) {
   const { t } = useTranslation();
   const compact = new Intl.NumberFormat(locale, {
@@ -357,6 +312,7 @@ function TriCard({
       className={cx(styles.card, styles.triCard)}
       style={toneStyle(toneOf(card.metric_key))}
       onClick={onClick}
+      aria-pressed={selected}
     >
       <div className={styles.triLabel}>
         <MetricIcon card={card} />
@@ -364,7 +320,7 @@ function TriCard({
         <small>{card.unit}</small>
       </div>
       <div className={styles.triCells}>
-        {DIM_OPTIONS.map((d) => {
+        {displayPeriods(dim).map((d) => {
           const value = card.dims[d];
           const full = formatMetricValue(value, card.format, "", locale);
           return (
@@ -392,18 +348,25 @@ function TriCard({
 
 function PayBand({
   cards,
+  dim,
   locale,
   onOpen,
+  selectedKey,
 }: {
+  dim: AmoebaDim;
   cards: Record<string, AmoebaMetricCard | undefined>;
   locale: string;
   onOpen: (key: string) => void;
+  selectedKey?: string;
 }) {
   const { t } = useTranslation();
+  const payoutPeriod = dim === "range" ? "range" : "m";
   const pay = cards.pay;
   const oilPay = cards.oilPay;
   const nonPay = cards.nonPay;
-  if (!pay && !oilPay && !nonPay) return null;
+  const extras = Object.values(cards).filter((card): card is AmoebaMetricCard =>
+    Boolean(card && !["pay", "oilPay", "nonPay"].includes(card.metric_key)),
+  );
   return (
     <div className={styles.payBand}>
       <p className={styles.paySlogan}>{t("amoeba.pay.slogan")}</p>
@@ -412,15 +375,32 @@ function PayBand({
           <button
             type="button"
             className={styles.payMain}
+            aria-pressed={
+              selectedKey === undefined ? undefined : selectedKey === "pay"
+            }
             onClick={() => onOpen("pay")}
           >
-            <small>{t("amoeba.pay.monthPayout")}</small>
-            <b>{formatMetricValue(pay.dims.m, pay.format, "", locale)}</b>
+            <small>
+              {t(
+                dim === "range"
+                  ? "amoeba.rangePayout"
+                  : "amoeba.pay.monthPayout",
+              )}
+            </small>
+            <b>
+              {formatMetricValue(
+                pay.dims[payoutPeriod],
+                pay.format,
+                "",
+                locale,
+              )}
+            </b>
             <span className={styles.paySub}>
               {t("amoeba.pay.today")}{" "}
               {formatMetricValue(pay.dims.d, pay.format, "", locale)} ·{" "}
               {t("amoeba.pay.yearTotal")}{" "}
-              {formatMetricValue(pay.dims.y, pay.format, "", locale)}
+              {formatMetricValue(pay.dims.y, pay.format, "", locale)} ·{" "}
+              {t("amoeba.yoy")} {formatDelta(pay.comparisons?.y) || "—"}
             </span>
           </button>
         )}
@@ -428,32 +408,117 @@ function PayBand({
           <button
             type="button"
             className={styles.payCell}
+            aria-pressed={
+              selectedKey === undefined ? undefined : selectedKey === "oilPay"
+            }
             onClick={() => onOpen("oilPay")}
           >
-            <small>{t("amoeba.pay.oilPayout")}</small>
-            <b>{formatMetricValue(oilPay.dims.m, oilPay.format, "", locale)}</b>
-            <em>{oilPay.note_zh || oilPay.formula}</em>
+            <small>
+              {t(
+                dim === "range"
+                  ? "amoeba.pay.rangeOilPayout"
+                  : "amoeba.pay.oilPayout",
+              )}
+            </small>
+            <b>
+              {formatMetricValue(
+                oilPay.dims[payoutPeriod],
+                oilPay.format,
+                "",
+                locale,
+              )}
+            </b>
+            <em>
+              {(locale.startsWith("zh") ? oilPay.note_zh : oilPay.note_en) ||
+                oilPay.formula}
+            </em>
           </button>
         )}
         {nonPay && (
           <button
             type="button"
             className={styles.payCell}
+            aria-pressed={
+              selectedKey === undefined ? undefined : selectedKey === "nonPay"
+            }
             onClick={() => onOpen("nonPay")}
           >
-            <small>{t("amoeba.pay.nonPayout")}</small>
-            <b>{formatMetricValue(nonPay.dims.m, nonPay.format, "", locale)}</b>
-            <em>{nonPay.note_zh || nonPay.formula}</em>
+            <small>
+              {t(
+                dim === "range"
+                  ? "amoeba.pay.rangeNonPayout"
+                  : "amoeba.pay.nonPayout",
+              )}
+            </small>
+            <b>
+              {formatMetricValue(
+                nonPay.dims[payoutPeriod],
+                nonPay.format,
+                "",
+                locale,
+              )}
+            </b>
+            <em>
+              {(locale.startsWith("zh") ? nonPay.note_zh : nonPay.note_en) ||
+                nonPay.formula}
+            </em>
           </button>
         )}
-        {pay && pay.budget_pct !== null && pay.budget_pct !== undefined && (
+        {extras.map((card) => (
+          <button
+            key={card.metric_key}
+            type="button"
+            className={styles.payCell}
+            aria-pressed={
+              selectedKey === undefined
+                ? undefined
+                : selectedKey === card.metric_key
+            }
+            onClick={() => onOpen(card.metric_key)}
+          >
+            <small>
+              {locale.startsWith("zh") ? card.name_zh : card.name_en}
+            </small>
+            <b>
+              {formatMetricValue(
+                card.dims[payoutPeriod],
+                card.format,
+                card.unit,
+                locale,
+              )}
+            </b>
+          </button>
+        ))}
+        {pay && (
           <div className={styles.payBudget}>
-            <BudgetRing pct={pay.budget_pct} label={t("amoeba.pay.progress")} />
+            {pay.comparisons?.m != null && (
+              <BudgetRing
+                pct={pay.comparisons.m}
+                label={t("amoeba.pay.progress")}
+              />
+            )}
             <div>
-              <small>{t("amoeba.pay.progress")}</small>
+              <small>
+                {t("amoeba.pay.progress")}{" "}
+                {formatBudgetPct(pay.comparisons?.m) || "—"}
+              </small>
               <span>
                 {t("amoeba.pay.monthBudget")}{" "}
-                {formatMetricValue(pay.budget_value, pay.format, "", locale)}
+                {formatMetricValue(
+                  pay.budgets?.m ??
+                    (pay.budget_pct === pay.comparisons?.m
+                      ? pay.budget_value
+                      : null),
+                  pay.format,
+                  pay.unit,
+                  locale,
+                )}
+              </span>
+              <span>
+                {t("amoeba.pay.annualAttainment")}{" "}
+                {pay.budgets?.y && pay.dims.y != null
+                  ? formatBudgetPct((100 * pay.dims.y) / pay.budgets.y)
+                  : "—"}
               </span>
             </div>
           </div>
@@ -531,7 +596,7 @@ function InsightList({ items }: { items: AmoebaInsight[] }) {
   );
 }
 
-function UnitComparison({
+export function UnitComparison({
   overview,
   locale,
   no,
@@ -682,7 +747,7 @@ function SectionTitle({
   );
 }
 
-function QuickRead({
+export function QuickRead({
   overview,
   locale,
 }: {
@@ -699,7 +764,9 @@ function QuickRead({
   const items = [
     [
       "dailyOil",
-      ratio(metrics.oil?.dims.m, monthDays),
+      overview.dim === "range"
+        ? ratio(metrics.oil?.dims.range, overview.period_days)
+        : ratio(metrics.oil?.dims.m, monthDays),
       "number",
       t("amoeba.workspace.tonnes"),
     ],
@@ -727,6 +794,7 @@ function QuickRead({
     ],
     ["conversion", metrics.conv?.dims[overview.dim], "percent", ""],
     ["oilBudget", metrics.oil?.comparisons?.m, "percent", ""],
+    ["discountBudget", metrics.dis?.comparisons?.m, "percent", ""],
     ["monthlyPay", metrics.pay?.dims.m, "money", metrics.pay?.unit ?? ""],
   ] as const;
   return (
@@ -757,7 +825,7 @@ function QuickRead({
   );
 }
 
-function SummarySection({
+export function SummarySection({
   narrative,
   no,
 }: {
@@ -780,19 +848,370 @@ function SummarySection({
 
 /* ------------------------------------------------------------------ page -- */
 
+export function ReportMetricGroup({
+  overview,
+  category,
+  keys,
+  locale,
+  no,
+  onOpen,
+  selectedKey,
+  hint,
+}: {
+  overview: AmoebaOverview;
+  category: string;
+  keys: string[];
+  locale: string;
+  no?: string;
+  onOpen: (key: string) => void;
+  selectedKey?: string;
+  hint?: string;
+}) {
+  const { t } = useTranslation();
+  const nameOf = useLocaleName();
+  const noteOf = useLocaleNote();
+  const dim = overview.dim;
+  const cards = keys.map((key) => overview.metrics[key]).filter(Boolean);
+  if (!cards.length) return null;
+  const selected = (key: string) =>
+    selectedKey === undefined ? undefined : selectedKey === key;
+  const open = (key: string) => () => onOpen(key);
+  const byKey: Record<string, AmoebaMetricCard | undefined> =
+    Object.fromEntries(cards.map((c) => [c.metric_key, c]));
+  const partsOf = (list: (AmoebaMetricCard | undefined)[]): Part[] =>
+    list
+      .filter((card): card is AmoebaMetricCard => card?.dims[dim] != null)
+      .map((card) => ({
+        key: card.metric_key,
+        label: nameOf(card),
+        value: card.dims[dim]!,
+        tone: toneOf(card.metric_key),
+      }));
+
+  let body: React.ReactNode = null;
+  if (category === "core") {
+    body = (
+      <div className={cx(styles.panel, styles.kpiGrid)}>
+        {cards.map((card) => (
+          <KpiCard
+            key={card.metric_key}
+            card={card}
+            dim={dim}
+            nameOf={nameOf}
+            note={noteOf(card)}
+            locale={locale}
+            selected={selected(card.metric_key)}
+            onClick={open(card.metric_key)}
+          />
+        ))}
+      </div>
+    );
+  } else if (category === "pay") {
+    body = (
+      <PayBand
+        dim={dim}
+        cards={byKey}
+        locale={locale}
+        onOpen={onOpen}
+        selectedKey={selectedKey}
+      />
+    );
+  } else if (category === "discount") {
+    const rollups = DISCOUNT_ROLLUPS.map((key) => byKey[key]).filter(
+      (card): card is AmoebaMetricCard => Boolean(card),
+    );
+    const items = cards.filter((c) => !rollups.includes(c));
+    const disTotal = overview.metrics.dis;
+    const monthlyItems = items.filter((card) =>
+      /^dis[1-9]$/.test(card.metric_key),
+    );
+    const mixPeriod = dim === "range" ? "range" : "m";
+    const discountMix =
+      monthlyItems.length === 9 &&
+      monthlyItems.every((c) => c.dims[mixPeriod] != null)
+        ? monthlyItems.map((c) => ({
+            key: c.metric_key,
+            label: nameOf(c),
+            value: c.dims[mixPeriod]!,
+            tone: toneOf(c.metric_key),
+          }))
+        : [];
+    const monthBudget = (card: AmoebaMetricCard) =>
+      card.comparisons?.m ?? (dim === "m" ? card.budget_pct : null);
+    const shareOf = (card: AmoebaMetricCard) => {
+      const total = disTotal?.dims[dim];
+      const actual = card.dims[dim];
+      return total && actual != null ? (100 * actual) / total : null;
+    };
+    body = (
+      <div className={cx(styles.panel, styles.discountLayout)}>
+        <div className={styles.discountCats}>
+          <SegmentedBar
+            thin
+            parts={partsOf(rollups.filter((c) => c.metric_key !== "dis_onoff"))}
+            format="money"
+            locale={locale}
+          />
+          {rollups.map((card) => (
+            <button
+              type="button"
+              key={card.metric_key}
+              className={cx(styles.card, styles.discountCat)}
+              style={toneStyle(toneOf(card.metric_key))}
+              aria-pressed={selected(card.metric_key)}
+              onClick={open(card.metric_key)}
+            >
+              <div className={styles.discountCatHead}>
+                <span>
+                  <i className={styles.swatch} aria-hidden="true" />
+                  {nameOf(card)}
+                </span>
+                <DeltaTag card={card} />
+              </div>
+              <div className={styles.discountCatValue}>
+                {formatMetricValue(card.dims[dim], card.format, "", locale)}
+              </div>
+              {noteOf(card) && (
+                <span className={styles.ruleTag}>{noteOf(card)}</span>
+              )}
+            </button>
+          ))}
+        </div>
+        <Table
+          className={styles.discountTable}
+          size="small"
+          rowKey="metric_key"
+          pagination={false}
+          scroll={{ x: "max-content" }}
+          dataSource={items}
+          summary={() => {
+            if (!disTotal) return null;
+            return (
+              <Table.Summary.Row className={styles.discountTotalRow}>
+                <Table.Summary.Cell index={0}>
+                  {t("amoeba.discount.total")}
+                </Table.Summary.Cell>
+                <Table.Summary.Cell index={1}>&nbsp;</Table.Summary.Cell>
+                {displayPeriods(dim).map((period, index) => (
+                  <Table.Summary.Cell
+                    key={period}
+                    index={2 + index}
+                    align="right"
+                  >
+                    <b>
+                      {formatMetricValue(
+                        disTotal.dims[period],
+                        disTotal.format,
+                        "",
+                        locale,
+                      )}
+                    </b>
+                  </Table.Summary.Cell>
+                ))}
+                <Table.Summary.Cell
+                  index={displayPeriods(dim).length + 2}
+                  align="right"
+                >
+                  {dim === "m" ? (
+                    formatBudgetPct(disTotal.budget_pct) || "—"
+                  ) : (
+                    <DeltaBar pct={disTotal.delta_pct} />
+                  )}
+                </Table.Summary.Cell>
+                <Table.Summary.Cell
+                  index={displayPeriods(dim).length + 3}
+                  align="right"
+                >
+                  {disTotal.dims[dim] ? "100%" : "—"}
+                </Table.Summary.Cell>
+                {dim !== "m" && (
+                  <Table.Summary.Cell
+                    index={displayPeriods(dim).length + 4}
+                    align="right"
+                  >
+                    {formatBudgetPct(monthBudget(disTotal)) || "—"}
+                  </Table.Summary.Cell>
+                )}
+              </Table.Summary.Row>
+            );
+          }}
+          columns={[
+            {
+              title: t("amoeba.discount.item"),
+              sorter: (a, b) => nameOf(a).localeCompare(nameOf(b), locale),
+              render: (_v: unknown, record: AmoebaMetricCard) => (
+                <button
+                  type="button"
+                  className={styles.comparisonUnit}
+                  aria-pressed={selected(record.metric_key)}
+                  onClick={open(record.metric_key)}
+                >
+                  {nameOf(record)}
+                </button>
+              ),
+            },
+            {
+              title: t("amoeba.discount.rule"),
+              render: (_v: unknown, record: AmoebaMetricCard) =>
+                noteOf(record) ? (
+                  <span className={styles.ruleTag}>{noteOf(record)}</span>
+                ) : null,
+            },
+            ...displayPeriods(dim).map((d) => ({
+              title: t(`amoeba.dim.${d}`),
+              align: "right" as const,
+              sorter: (a: AmoebaMetricCard, b: AmoebaMetricCard) =>
+                (a.dims[d] ?? -Infinity) - (b.dims[d] ?? -Infinity),
+              render: (_v: unknown, record: AmoebaMetricCard) =>
+                formatMetricValue(record.dims[d], record.format, "", locale),
+            })),
+            {
+              title: t(
+                dim === "m"
+                  ? "amoeba.budget"
+                  : dim === "range"
+                  ? "amoeba.previousPeriod"
+                  : dim === "y"
+                  ? "amoeba.yoy"
+                  : "amoeba.mom",
+              ),
+              align: "center" as const,
+              sorter: (a, b) =>
+                ((dim === "m" ? monthBudget(a) : a.delta_pct) ?? -Infinity) -
+                ((dim === "m" ? monthBudget(b) : b.delta_pct) ?? -Infinity),
+              render: (_v: unknown, record: AmoebaMetricCard) =>
+                dim === "m" ? (
+                  formatBudgetPct(record.budget_pct) || "—"
+                ) : (
+                  <DeltaBar pct={record.delta_pct} />
+                ),
+            },
+            {
+              title: t("amoeba.discount.share"),
+              sorter: (a, b) =>
+                (shareOf(a) ?? -Infinity) - (shareOf(b) ?? -Infinity),
+              align: "right" as const,
+              render: (_v: unknown, record: AmoebaMetricCard) => {
+                const share = shareOf(record);
+                if (share == null) return "—";
+                return (
+                  <span className={styles.shareCell}>
+                    <span className={styles.shareTrack} aria-hidden="true">
+                      <i
+                        style={{
+                          width: `${Math.max(0, Math.min(100, share))}%`,
+                        }}
+                      />
+                    </span>
+                    {share.toFixed(1)}%
+                  </span>
+                );
+              },
+            },
+            ...(dim === "m"
+              ? []
+              : [
+                  {
+                    title: t("amoeba.pay.progress"),
+                    align: "right" as const,
+                    sorter: (a: AmoebaMetricCard, b: AmoebaMetricCard) =>
+                      (monthBudget(a) ?? -Infinity) -
+                      (monthBudget(b) ?? -Infinity),
+                    render: (_: unknown, card: AmoebaMetricCard) =>
+                      formatBudgetPct(monthBudget(card)) || "—",
+                  },
+                ]),
+          ]}
+        />
+        {discountMix.length > 0 && (
+          <div className={styles.discountMix}>
+            <SegmentedBar
+              title={t(
+                dim === "range"
+                  ? "amoeba.discount.rangeMix"
+                  : "amoeba.discount.monthlyMix",
+              )}
+              parts={discountMix}
+              format="money"
+              locale={locale}
+            />
+          </div>
+        )}
+      </div>
+    );
+  } else {
+    const tiles = (
+      <div className={cx(styles.triGrid, category === "ops" && styles.opsGrid)}>
+        {cards.map((card) => (
+          <TriCard
+            key={card.metric_key}
+            card={card}
+            dim={dim}
+            nameOf={nameOf}
+            note={noteOf(card)}
+            locale={locale}
+            selected={selected(card.metric_key)}
+            onClick={open(card.metric_key)}
+          />
+        ))}
+      </div>
+    );
+    // Each section gets the chart form its data calls for: a split of the
+    // whole for fuel volumes, ranked bars for the margin lines.
+    const fuelMix = partsOf(FUEL_MIX_KEYS.map((key) => byKey[key]));
+    const margins = partsOf(MARGIN_KEYS.map((key) => byKey[key]));
+    const aside =
+      category === "category" && fuelMix.length > 1 ? (
+        <SegmentedBar
+          title={t("amoeba.charts.fuelMix")}
+          parts={fuelMix}
+          format="number"
+          unit={byKey.gas?.unit}
+          locale={locale}
+        />
+      ) : category === "profit" && margins.length > 1 ? (
+        <MeterList
+          title={t("amoeba.charts.marginMix")}
+          parts={margins}
+          format="money"
+          locale={locale}
+        />
+      ) : null;
+    body = aside ? (
+      <div className={cx(styles.panel, styles.splitPanel)}>
+        <div className={styles.splitAside}>{aside}</div>
+        {tiles}
+      </div>
+    ) : (
+      <div className={styles.panel}>{tiles}</div>
+    );
+  }
+  return (
+    <section
+      id={`amoeba-section-${category}`}
+      className={styles.section}
+      key={category}
+    >
+      <SectionTitle
+        no={no}
+        category={category}
+        hint={
+          hint ?? (category === "core" ? t("amoeba.section.hint") : undefined)
+        }
+      />
+      {body}
+    </section>
+  );
+}
+
 export default function AmoebaPage() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language ?? "en";
-  const nameOf = useLocaleName();
-  const noteOf = useLocaleNote();
-
   const [tree, setTree] = useState<AmoebaDepartmentNode[]>([]);
   const [restricted, setRestricted] = useState(false);
   const [dept, setDept] = useState<number | null>(null);
   const [drilldownName, setDrilldownName] = useState<string | null>(null);
-  const [treeFilter, setTreeFilter] = useState("");
-  const [dim, setDim] = useState<AmoebaDim>("d");
-  const [organizationOpen, setOrganizationOpen] = useState(false);
+  const { dim, asof, rangeStart, setDim } = useBoardPeriod();
   const [activeSection, setActiveSection] = useState("core");
   const [overview, setOverview] = useState<AmoebaOverview | null>(null);
   const [narrative, setNarrative] = useState<AmoebaNarrative>({
@@ -809,7 +1228,6 @@ export default function AmoebaPage() {
   const boardRequest = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [drawerKey, setDrawerKey] = useState<string | null>(null);
-  const [treeExpanded, setTreeExpanded] = useState<React.Key[] | null>(null);
 
   const loadTree = useCallback(async () => {
     try {
@@ -824,13 +1242,18 @@ export default function AmoebaPage() {
   const loadBoard = useCallback(async () => {
     const requestId = ++boardRequest.current;
     setLoading(true);
+    setOverview(null);
     setError(null);
     setNarrative({ lead: "", items: [] });
-    const summary = amoebaApi.summary({ dept, dim }).catch(() => null);
+    const summary = amoebaApi
+      .summary({ dept, dim, asof, rangeStart })
+      .catch(() => null);
     try {
       const data = await amoebaApi.overview({
         dept,
         dim,
+        asof,
+        rangeStart,
         includeComparison: true,
       });
       if (boardRequest.current === requestId) {
@@ -849,7 +1272,7 @@ export default function AmoebaPage() {
     } finally {
       if (boardRequest.current === requestId) setLoading(false);
     }
-  }, [dept, dim]);
+  }, [dept, dim, asof, rangeStart]);
 
   useEffect(() => {
     void loadTree();
@@ -876,11 +1299,6 @@ export default function AmoebaPage() {
       active = false;
     };
   }, []);
-
-  const { tree: treeData, rootKeys } = useMemo(
-    () => buildTree(tree, treeFilter),
-    [tree, treeFilter],
-  );
 
   const deptName = useMemo(
     () =>
@@ -916,291 +1334,10 @@ export default function AmoebaPage() {
   };
   const sectionLabel = useSectionLabel();
 
-  function openOrganizationPicker() {
-    if (dept !== null) {
-      const parents = new Map(
-        tree.map((node) => [node.department_id, node.parent_id]),
-      );
-      const expanded = new Set(treeExpanded ?? rootKeys);
-      for (let parent = parents.get(dept); parent != null; ) {
-        expanded.add(parent);
-        parent = parents.get(parent);
-      }
-      setTreeExpanded([...expanded]);
-    }
-    setTreeFilter("");
-    setOrganizationOpen(true);
-  }
-
   function selectDepartment(departmentId: number | null, name?: string) {
     setDept(departmentId);
     setDrilldownName(name ?? null);
-    setOrganizationOpen(false);
   }
-
-  const renderGroup = (category: string, keys: string[]) => {
-    if (!overview) return null;
-    const cards = keys.map((key) => overview.metrics[key]).filter(Boolean);
-    if (!cards.length) return null;
-    const open = (key: string) => () => setDrawerKey(key);
-    const byKey: Record<string, AmoebaMetricCard | undefined> =
-      Object.fromEntries(cards.map((c) => [c.metric_key, c]));
-    const partsOf = (list: (AmoebaMetricCard | undefined)[]): Part[] =>
-      list
-        .filter((card): card is AmoebaMetricCard => Boolean(card))
-        .map((card) => ({
-          key: card.metric_key,
-          label: nameOf(card),
-          value: card.dims[dim] ?? 0,
-          tone: toneOf(card.metric_key),
-        }));
-
-    let body: React.ReactNode = null;
-    if (category === "core") {
-      body = (
-        <div className={cx(styles.panel, styles.kpiGrid)}>
-          {cards.map((card) => (
-            <KpiCard
-              key={card.metric_key}
-              card={card}
-              dim={dim}
-              nameOf={nameOf}
-              note={noteOf(card)}
-              locale={locale}
-              onClick={open(card.metric_key)}
-            />
-          ))}
-        </div>
-      );
-    } else if (category === "pay") {
-      body = (
-        <PayBand
-          cards={byKey}
-          locale={locale}
-          onOpen={(key) => setDrawerKey(key)}
-        />
-      );
-    } else if (category === "discount") {
-      const rollups = DISCOUNT_ROLLUPS.map((key) => byKey[key]).filter(
-        (card): card is AmoebaMetricCard => Boolean(card),
-      );
-      const items = cards.filter((c) => !rollups.includes(c));
-      const disTotal = overview.metrics.dis;
-      body = (
-        <div className={cx(styles.panel, styles.discountLayout)}>
-          <div className={styles.discountCats}>
-            <SegmentedBar
-              thin
-              parts={partsOf(rollups)}
-              format="money"
-              locale={locale}
-            />
-            {rollups.map((card) => (
-              <button
-                type="button"
-                key={card.metric_key}
-                className={cx(styles.card, styles.discountCat)}
-                style={toneStyle(toneOf(card.metric_key))}
-                onClick={open(card.metric_key)}
-              >
-                <div className={styles.discountCatHead}>
-                  <span>
-                    <i className={styles.swatch} aria-hidden="true" />
-                    {nameOf(card)}
-                  </span>
-                  <DeltaTag card={card} />
-                </div>
-                <div className={styles.discountCatValue}>
-                  {formatMetricValue(card.dims[dim], card.format, "", locale)}
-                </div>
-                {noteOf(card) && (
-                  <span className={styles.ruleTag}>{noteOf(card)}</span>
-                )}
-              </button>
-            ))}
-          </div>
-          <Table
-            className={styles.discountTable}
-            size="small"
-            rowKey="metric_key"
-            pagination={false}
-            scroll={{ x: "max-content" }}
-            dataSource={items}
-            summary={() => {
-              if (!disTotal) return null;
-              return (
-                <Table.Summary.Row className={styles.discountTotalRow}>
-                  <Table.Summary.Cell index={0}>
-                    {t("amoeba.discount.total")}
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={1}>&nbsp;</Table.Summary.Cell>
-                  <Table.Summary.Cell index={2} align="right">
-                    <b>
-                      {formatMetricValue(
-                        disTotal.dims.d,
-                        disTotal.format,
-                        "",
-                        locale,
-                      )}
-                    </b>
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={3} align="right">
-                    <b>
-                      {formatMetricValue(
-                        disTotal.dims.m,
-                        disTotal.format,
-                        "",
-                        locale,
-                      )}
-                    </b>
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={4} align="right">
-                    <b>
-                      {formatMetricValue(
-                        disTotal.dims.y,
-                        disTotal.format,
-                        "",
-                        locale,
-                      )}
-                    </b>
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={5} align="right">
-                    {dim === "m" ? (
-                      formatBudgetPct(disTotal.budget_pct) || "—"
-                    ) : (
-                      <DeltaBar pct={disTotal.delta_pct} />
-                    )}
-                  </Table.Summary.Cell>
-                  <Table.Summary.Cell index={6} align="right">
-                    100%
-                  </Table.Summary.Cell>
-                </Table.Summary.Row>
-              );
-            }}
-            columns={[
-              {
-                title: t("amoeba.discount.item"),
-                render: (_v: unknown, record: AmoebaMetricCard) =>
-                  nameOf(record),
-              },
-              {
-                title: t("amoeba.discount.rule"),
-                render: (_v: unknown, record: AmoebaMetricCard) =>
-                  noteOf(record) ? (
-                    <span className={styles.ruleTag}>{noteOf(record)}</span>
-                  ) : null,
-              },
-              ...DIM_OPTIONS.map((d) => ({
-                title: t(`amoeba.dim.${d}`),
-                align: "right" as const,
-                render: (_v: unknown, record: AmoebaMetricCard) =>
-                  formatMetricValue(record.dims[d], record.format, "", locale),
-              })),
-              {
-                title: t(
-                  dim === "m"
-                    ? "amoeba.budget"
-                    : dim === "y"
-                    ? "amoeba.yoy"
-                    : "amoeba.mom",
-                ),
-                align: "center" as const,
-                render: (_v: unknown, record: AmoebaMetricCard) =>
-                  dim === "m" ? (
-                    formatBudgetPct(record.budget_pct) || "—"
-                  ) : (
-                    <DeltaBar pct={record.delta_pct} />
-                  ),
-              },
-              {
-                title: t("amoeba.discount.share"),
-                align: "right" as const,
-                render: (_v: unknown, record: AmoebaMetricCard) => {
-                  const total = disTotal?.dims[dim];
-                  const value = record.dims[dim];
-                  if (!total || value == null) return "—";
-                  const share = (value / total) * 100;
-                  return (
-                    <span className={styles.shareCell}>
-                      <span className={styles.shareTrack} aria-hidden="true">
-                        <i
-                          style={{
-                            width: `${Math.max(0, Math.min(100, share))}%`,
-                          }}
-                        />
-                      </span>
-                      {share.toFixed(1)}%
-                    </span>
-                  );
-                },
-              },
-            ]}
-          />
-        </div>
-      );
-    } else {
-      const tiles = (
-        <div
-          className={cx(styles.triGrid, category === "ops" && styles.opsGrid)}
-        >
-          {cards.map((card) => (
-            <TriCard
-              key={card.metric_key}
-              card={card}
-              dim={dim}
-              nameOf={nameOf}
-              note={noteOf(card)}
-              locale={locale}
-              onClick={open(card.metric_key)}
-            />
-          ))}
-        </div>
-      );
-      // Each section gets the chart form its data calls for: a split of the
-      // whole for fuel volumes, ranked bars for the margin lines.
-      const fuelMix = partsOf(FUEL_MIX_KEYS.map((key) => byKey[key]));
-      const margins = partsOf(MARGIN_KEYS.map((key) => byKey[key]));
-      const aside =
-        category === "category" && fuelMix.length > 1 ? (
-          <SegmentedBar
-            title={t("amoeba.charts.fuelMix")}
-            parts={fuelMix}
-            format="number"
-            unit={byKey.gas?.unit}
-            locale={locale}
-          />
-        ) : category === "profit" && margins.length > 1 ? (
-          <MeterList
-            title={t("amoeba.charts.marginMix")}
-            parts={margins}
-            format="money"
-            locale={locale}
-          />
-        ) : null;
-      body = aside ? (
-        <div className={cx(styles.panel, styles.splitPanel)}>
-          <div className={styles.splitAside}>{aside}</div>
-          {tiles}
-        </div>
-      ) : (
-        <div className={styles.panel}>{tiles}</div>
-      );
-    }
-    return (
-      <section
-        id={`amoeba-section-${category}`}
-        className={styles.section}
-        key={category}
-      >
-        <SectionTitle
-          no={sectionNo(category)}
-          category={category}
-          hint={category === "core" ? t("amoeba.section.hint") : undefined}
-        />
-        {body}
-      </section>
-    );
-  };
 
   return (
     <>
@@ -1224,25 +1361,11 @@ export default function AmoebaPage() {
             </div>
           </div>
           <div className={styles.headerControls}>
-            <div className={styles.periodControl}>
-              <Segmented
-                size="small"
-                aria-label={t("amoeba.workspace.period")}
-                value={dim}
-                onChange={setDim}
-                options={DIM_OPTIONS.map((d) => ({
-                  value: d,
-                  label: t(`amoeba.dim.${d}`),
-                }))}
-              />
-            </div>
-            <Button
-              aria-label={t("amoeba.workspace.organization")}
-              aria-haspopup="dialog"
-              aria-expanded={organizationOpen}
-              title={t("amoeba.workspace.organization")}
-              icon={<Network size={16} aria-hidden />}
-              onClick={openOrganizationPicker}
+            <BoardPeriodPicker />
+            <OrganizationPicker
+              departments={tree}
+              value={dept}
+              onSelect={selectDepartment}
             />
             <Button
               aria-label={t("common.refresh")}
@@ -1283,7 +1406,17 @@ export default function AmoebaPage() {
             ) : (
               <>
                 <QuickRead overview={overview} locale={locale} />
-                {groups.map((g) => renderGroup(g.category, g.metric_keys))}
+                {groups.map((g) => (
+                  <ReportMetricGroup
+                    key={g.category}
+                    overview={overview}
+                    category={g.category}
+                    keys={g.metric_keys}
+                    locale={locale}
+                    no={sectionNo(g.category)}
+                    onOpen={setDrawerKey}
+                  />
+                ))}
                 <TrendPanel
                   cards={coreCards}
                   locale={locale}
@@ -1359,64 +1492,12 @@ export default function AmoebaPage() {
         </div>
       </div>
 
-      <Modal
-        centered
-        width={440}
-        wrapClassName={styles.organizationDialogWrap}
-        classNames={{
-          content: styles.organizationDialog,
-          body: styles.organizationBody,
-        }}
-        title={t("amoeba.workspace.organization")}
-        open={organizationOpen}
-        footer={null}
-        onCancel={() => setOrganizationOpen(false)}
-      >
-        <div className={styles.organizationPicker}>
-          <Input.Search
-            allowClear
-            aria-label={t("amoeba.tree.search")}
-            placeholder={t("amoeba.tree.search")}
-            value={treeFilter}
-            onChange={(e) => setTreeFilter(e.target.value)}
-          />
-          <button
-            type="button"
-            className={styles.allItem}
-            aria-pressed={dept === null}
-            onClick={() => selectDepartment(null)}
-          >
-            {t("amoeba.tree.all")}
-          </button>
-          <div className={styles.organizationTree}>
-            {treeData.length ? (
-              <Tree
-                blockNode
-                showLine={{ showLeafIcon: false }}
-                treeData={treeData as unknown as DataNode[]}
-                expandedKeys={
-                  treeFilter.trim()
-                    ? tree.map((node) => node.department_id)
-                    : treeExpanded ?? rootKeys
-                }
-                onExpand={(keys) => {
-                  if (!treeFilter.trim()) setTreeExpanded(keys);
-                }}
-                selectedKeys={dept === null ? [] : [dept]}
-                onSelect={(_, { node }) => selectDepartment(Number(node.key))}
-              />
-            ) : (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={t("amoeba.tree.empty")}
-              />
-            )}
-          </div>
-        </div>
-      </Modal>
-
       <MetricDrawer
         metricKey={drawerKey}
+        asof={asof}
+        rangeStart={rangeStart}
+        onDimChange={setDim}
+        overviewCard={drawerKey ? overview?.metrics[drawerKey] : undefined}
         dept={dept}
         dim={dim}
         locale={locale}

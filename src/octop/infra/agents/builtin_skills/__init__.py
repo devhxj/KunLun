@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from importlib import resources
 from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import Any
 
 OCTOP_BUILTIN_SKILLS_ROOT = "_builtin_skills"
@@ -12,6 +13,13 @@ _WORKSPACE_TOKEN = b"{{OCTOP_WORKSPACE}}"
 _SKILLS_TOKEN = b"{{OCTOP_SKILLS}}"
 _BUILTIN_TOKEN = b"{{OCTOP_BUILTIN_SKILLS}}"
 _PACKAGE = "octop.infra.agents.builtin_skills"
+_AMOEBA_BOARD_SKILL = "amoeba-board-sdk"
+_AMOEBA_BOARD_MATERIALS = {
+    "amoeba-board-sdk.md": "docs/amoeba-board-sdk.md",
+    "amoeba-board-sdk.d.ts": "docs/amoeba-board-sdk.d.ts",
+    "amoeba-board-template.tsx": "docs/amoeba-board-template.tsx",
+    "amoeba-board-v1.tsx": "dashboard/src/pages/Amoeba/index.tsx",
+}
 
 
 def is_octop_builtin_skills_path(rel: str) -> bool:
@@ -38,7 +46,9 @@ def _collect_files(source: Traversable, prefix: str, out: list[tuple[str, bytes]
             out.append((path, entry.read_bytes()))
 
 
-async def sync_octop_builtin_skills(workspace: Any) -> list[str]:
+async def sync_octop_builtin_skills(
+    workspace: Any, *, amoeba_board_maintenance: bool = False
+) -> list[str]:
     """Overwrite Octop-owned built-ins and remove superseded runtime copies."""
     # DeepAgents scans both roots on the first turn. Keep the writable root
     # present even before the user installs their first Skill so that scan is
@@ -53,8 +63,23 @@ async def sync_octop_builtin_skills(workspace: Any) -> list[str]:
             continue
         if not entry.joinpath("SKILL.md").is_file():
             continue
+        if entry.name == _AMOEBA_BOARD_SKILL and not amoeba_board_maintenance:
+            continue
         skill_names.append(entry.name)
         _collect_files(entry, f"{OCTOP_BUILTIN_SKILLS_ROOT}/{entry.name}", uploads)
+        if entry.name == _AMOEBA_BOARD_SKILL:
+            # The wheel includes copies from the canonical docs and the V1 page.
+            # In a source checkout read those same files in place.
+            for filename, source_rel in _AMOEBA_BOARD_MATERIALS.items():
+                source = entry.joinpath(filename)
+                if not source.is_file():
+                    source = Path(__file__).resolve().parents[5] / source_rel
+                    uploads.append(
+                        (
+                            f"{OCTOP_BUILTIN_SKILLS_ROOT}/{entry.name}/{filename}",
+                            source.read_bytes(),
+                        )
+                    )
 
     # Render the agent-facing workspace path into the instructions (not the
     # host ``root_dir`` join that ``resolve_path`` returns for I/O).
@@ -80,7 +105,10 @@ async def sync_octop_builtin_skills(workspace: Any) -> list[str]:
     if uploads:
         await workspace.aupload_many(uploads)
 
-    for name in RETIRED_BUILTIN_SKILLS:
+    retired: tuple[str, ...] = RETIRED_BUILTIN_SKILLS
+    if not amoeba_board_maintenance:
+        retired = (*retired, _AMOEBA_BOARD_SKILL)
+    for name in retired:
         path = f"{OCTOP_BUILTIN_SKILLS_ROOT}/{name}"
         if await workspace.aexists(path):
             await workspace.adelete(path)

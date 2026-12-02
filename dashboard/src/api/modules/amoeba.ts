@@ -1,7 +1,7 @@
 import { request, requestBlob, requestUpload } from "../request";
 import type { ResourceVisibilityMode } from "./userGroups";
 
-export type AmoebaDim = "d" | "m" | "y";
+export type AmoebaDim = "d" | "m" | "y" | "range";
 
 export interface AmoebaDepartmentNode {
   department_id: number;
@@ -12,6 +12,10 @@ export interface AmoebaDepartmentNode {
 export interface AmoebaTree {
   departments: AmoebaDepartmentNode[];
   restricted: boolean;
+}
+
+export interface AmoebaBusinessUnit extends AmoebaDepartmentNode {
+  level: "province" | "branch" | "area" | "station";
 }
 
 export interface AmoebaMetricCard {
@@ -30,13 +34,16 @@ export interface AmoebaMetricCard {
   // Day-over-day change, monthly budget attainment and year-over-year change.
   comparisons?: Partial<Record<AmoebaDim, number | null>>;
   delta_pct: number | null;
-  delta_kind: "mom" | "yoy" | null;
+  delta_kind: "mom" | "yoy" | "previous_period" | null;
   budget_value: number | null;
   budget_pct: number | null;
+  budgets?: Partial<Record<"m" | "y", number | null>>;
+  previous_year?: number | null;
   spark: Array<{ date: string; value: number | null }>;
 }
 
 export interface AmoebaOverview {
+  unit_values?: Record<number, Partial<Record<string, number>>>;
   asof: string | null;
   dim: AmoebaDim;
   period_days: number;
@@ -105,20 +112,35 @@ export interface AmoebaMetricAdmin {
 }
 
 const path = "/amoeba";
+export const MAX_SHARED_BOARD_NAME_LENGTH = 180;
 
 export interface AmoebaSharedBoard {
   id: string;
   filename: string;
+  name: string;
   created_at: number;
   can_withdraw: boolean;
-  visibility: ResourceVisibilityMode;
+  visibility: ResourceVisibilityMode | "targeted";
   group_ids: string[];
+  role_ids: string[];
+  department_ids: number[];
+}
+
+type SharedBoardPayload = Omit<AmoebaSharedBoard, "name"> & { name?: string };
+
+function sharedBoardWithName(board: SharedBoardPayload): AmoebaSharedBoard {
+  return { ...board, name: board.name ?? board.filename };
 }
 
 export type AmoebaBoardAudience = Pick<
   AmoebaSharedBoard,
-  "visibility" | "group_ids"
+  "visibility" | "group_ids" | "role_ids" | "department_ids"
 >;
+
+export interface AmoebaBoardAudienceOptions {
+  roles: Array<{ id: string; name: string }>;
+  departments: AmoebaDepartmentNode[];
+}
 
 function qs(
   params: Record<string, string | number | undefined | null>,
@@ -135,76 +157,137 @@ function qs(
 
 export const amoebaApi = {
   sharedBoards: (mine = false) =>
-    request<AmoebaSharedBoard[]>(
+    request<SharedBoardPayload[]>(
       `${path}/shared-boards${mine ? "?mine=1" : ""}`,
-    ),
+    ).then((boards) => boards.map(sharedBoardWithName)),
   boardGroups: () =>
     request<Array<{ id: string; name: string }>>(
       `${path}/shared-boards/groups`,
     ),
+  boardAudienceOptions: (signal: AbortSignal) =>
+    request<AmoebaBoardAudienceOptions>(
+      `${path}/shared-boards/audience-options`,
+      { signal },
+    ),
   readSharedBoard: (id: string, signal?: AbortSignal) =>
     requestBlob(`${path}/shared-boards/${encodeURIComponent(id)}`, { signal }),
-  shareBoard: (file: Blob, filename: string, audience: AmoebaBoardAudience) => {
+  shareBoard: (
+    file: Blob,
+    filename: string,
+    audience: AmoebaBoardAudience,
+    name: string,
+  ) => {
     const form = new FormData();
     form.append("file", file, filename);
+    form.append("name", name);
     form.append("visibility", audience.visibility);
     audience.group_ids.forEach((id) => form.append("group_ids", id));
-    return requestUpload<AmoebaSharedBoard>(`${path}/shared-boards`, form);
+    audience.role_ids.forEach((id) => form.append("role_ids", id));
+    audience.department_ids.forEach((id) =>
+      form.append("department_ids", String(id)),
+    );
+    return requestUpload<SharedBoardPayload>(
+      `${path}/shared-boards`,
+      form,
+    ).then(sharedBoardWithName);
   },
   replaceBoard: (id: string, file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return requestUpload<AmoebaSharedBoard>(
+    return requestUpload<SharedBoardPayload>(
       `${path}/shared-boards/${encodeURIComponent(id)}/file`,
       form,
       { method: "PUT" },
-    );
+    ).then(sharedBoardWithName);
   },
-  updateBoardAudience: (id: string, audience: AmoebaBoardAudience) =>
+  renameBoard: (id: string, name: string) =>
     request<AmoebaSharedBoard>(
+      `${path}/shared-boards/${encodeURIComponent(id)}/name`,
+      { method: "PUT", body: JSON.stringify({ name }) },
+    ),
+  updateBoardAudience: (id: string, audience: AmoebaBoardAudience) =>
+    request<SharedBoardPayload>(
       `${path}/shared-boards/${encodeURIComponent(id)}`,
       {
         method: "PATCH",
         body: JSON.stringify(audience),
       },
-    ),
+    ).then(sharedBoardWithName),
   deleteBoard: (id: string) =>
     request<void>(`${path}/shared-boards/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
   tree: () => request<AmoebaTree>(`${path}/tree`),
+  employeeRanking: (dept: number | null, period: string) =>
+    request<Array<{
+      name: string;
+      department_id: number;
+      amount: number;
+    }> | null>(`${path}/employee-ranking${qs({ dept, period })}`),
+  hierarchy: () => request<AmoebaBusinessUnit[]>(`${path}/hierarchy`),
   overview: (opts: {
     dept?: number | null;
     dim: AmoebaDim;
+    asof?: string;
+    rangeStart?: string;
     includeComparison?: boolean;
+    includeUnitValues?: boolean;
   }) =>
     request<AmoebaOverview>(
       `${path}/overview${qs({
         dept: opts.dept,
         dim: opts.dim,
+        asof: opts.asof,
+        range_start: opts.rangeStart,
         include_comparison: opts.includeComparison ? 1 : undefined,
+        include_unit_values: opts.includeUnitValues ? 1 : undefined,
       })}`,
     ),
   metricDetail: (
     metricKey: string,
-    opts: { dept?: number | null; dim: AmoebaDim },
+    opts: {
+      dept?: number | null;
+      dim: AmoebaDim;
+      asof?: string;
+      rangeStart?: string;
+    },
   ) =>
     request<AmoebaMetricDetail>(
       `${path}/metrics/${encodeURIComponent(metricKey)}${qs({
         dept: opts.dept,
         dim: opts.dim,
+        asof: opts.asof,
+        range_start: opts.rangeStart,
       })}`,
     ),
-  summary: (opts: { dept?: number | null; dim: AmoebaDim }) =>
+  summary: (opts: {
+    dept?: number | null;
+    dim: AmoebaDim;
+    asof?: string;
+    rangeStart?: string;
+  }) =>
     request<AmoebaNarrative>(
-      `${path}/summary${qs({ dept: opts.dept, dim: opts.dim })}`,
+      `${path}/summary${qs({
+        dept: opts.dept,
+        dim: opts.dim,
+        asof: opts.asof,
+        range_start: opts.rangeStart,
+      })}`,
     ),
-  leaves: (opts: { metric: string; dept?: number | null; dim: AmoebaDim }) =>
+  leaves: (opts: {
+    metric: string;
+    dept?: number | null;
+    dim: AmoebaDim;
+    asof?: string;
+    rangeStart?: string;
+  }) =>
     request<{ rows: AmoebaLeafRow[] }>(
       `${path}/leaves${qs({
         metric: opts.metric,
         dept: opts.dept,
         dim: opts.dim,
+        asof: opts.asof,
+        range_start: opts.rangeStart,
       })}`,
     ),
   getSource: () => request<AmoebaSourceConfig>(`${path}/source`),
