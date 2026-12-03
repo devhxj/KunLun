@@ -1,4 +1,4 @@
-import { BoardPeriodProvider } from "../BoardPeriod";
+import { BoardPeriodProvider, useBoardPeriod } from "../BoardPeriod";
 import { Blob } from "node:buffer";
 import { readFile } from "node:fs/promises";
 import {
@@ -69,6 +69,8 @@ function metric(key: string, name: string): AmoebaMetricCard {
 async function openBoard(
   visible: AmoebaBusinessUnit[],
   boards: AmoebaSharedBoard[] = [],
+  customize: (overview: AmoebaOverview) => AmoebaOverview = (data) => data,
+  rangeStart?: string,
 ) {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
@@ -129,9 +131,10 @@ async function openBoard(
     metric("gprate", "非油毛利率"),
     ...discounts,
   ];
-  const overview = vi.spyOn(amoebaApi, "overview").mockImplementation(
-    async ({ dept, dim, includeUnitValues }) =>
-      ({
+  const overview = vi
+    .spyOn(amoebaApi, "overview")
+    .mockImplementation(async ({ dept, dim, includeUnitValues }) =>
+      customize({
         asof: "2026-11-30",
         dim,
         period_days: 1,
@@ -180,8 +183,8 @@ async function openBoard(
               ]),
             )
           : undefined,
-      }) satisfies AmoebaOverview,
-  );
+      }),
+    );
   const source = await readFile(
     "src/pages/Amoeba/versions/BoardV2.tsx",
     "utf8",
@@ -191,9 +194,23 @@ async function openBoard(
     1,
     "test-four-level-preset",
   );
+  function RangeShortcut() {
+    const { select } = useBoardPeriod();
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          select({ dim: "range", from: rangeStart, anchor: "2026-11-30" })
+        }
+      >
+        整月日度测试区间
+      </button>
+    );
+  }
   await act(async () => {
     render(
       <BoardPeriodProvider>
+        {rangeStart && <RangeShortcut />}
         <Board />
       </BoardPeriodProvider>,
     );
@@ -301,6 +318,45 @@ it("summarizes daily movement and highlights the lowest monthly budget attainmen
   expect(monthly).toHaveTextContent(/非油收入为 30\s*元，完成月预算的 65\.0%/);
 });
 
+it("fills empty metrics with flagged examples but keeps them out of the summary", async () => {
+  // The source returns profit and charging empty; demo fill populates them.
+  const empty = (card: AmoebaMetricCard) => ({
+    ...card,
+    dims: { d: null, m: null, y: null },
+    comparisons: {},
+    spark: [],
+  });
+  const request = await openBoard(units);
+  const real = await request.mock.results[0].value;
+  request.mockResolvedValue({
+    ...real,
+    metrics: {
+      ...real.metrics,
+      profit: empty(real.metrics.profit),
+      kwh: empty(real.metrics.kwh),
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "刷新数据" }));
+  const core = within(await screen.findByRole("region", { name: "核心指标" }));
+  const charging = core.getByRole("button", { name: /充电量/ });
+  expect(within(charging).getByText("示例")).toBeVisible();
+  expect(charging).not.toHaveTextContent("—");
+  const summary = screen.getByRole("region", { name: "运营小结" });
+  expect(summary).not.toHaveTextContent(/利润总额/);
+  expect(summary).not.toHaveTextContent(/充电量/);
+  expect(summary).toHaveTextContent(/油品销量为 12/);
+  fireEvent.click(charging);
+  const focus = within(await screen.findByRole("region", { name: "当前指标" }));
+  expect(focus.getByText("示例")).toBeVisible();
+  expect(screen.getByText(/接入真实数据后显示分站排名/)).toBeVisible();
+  fireEvent.click(focus.getByRole("button", { name: "走势与分站明细" }));
+  const detail = within(await screen.findByRole("dialog"));
+  expect(detail.getByText("示例")).toBeInTheDocument();
+  expect(detail.queryByRole("button", { name: "分站明细甲" })).toBeNull();
+  expect(amoebaApi.metricDetail).not.toHaveBeenCalled();
+  expect(amoebaApi.leaves).not.toHaveBeenCalled();
+});
+
 it("keeps the parent metric, child metric, period and unit linked across the oil topic drawer and rankings", async () => {
   await openBoard(units);
   fireEvent.click(screen.getByRole("tab", { name: "油品" }));
@@ -311,12 +367,12 @@ it("keeps the parent metric, child metric, period and unit linked across the oil
   const focus = () => within(screen.getByRole("region", { name: "当前指标" }));
   const components = within(focus().getByRole("group", { name: "指标构成" }));
   expect(components.getAllByRole("button").map((b) => b.textContent)).toEqual([
-    "汽油销量12 吨",
-    "柴油销量12 吨",
+    "汽油销量12 吨实绩",
+    "柴油销量12 吨实绩",
   ]);
   fireEvent.click(components.getByRole("button", { name: /汽油销量/ }));
   expect(focus().getByRole("group", { name: "指标路径" })).toHaveTextContent(
-    "油品销量汽油销量",
+    /油品销量.*汽油销量/,
   );
   expect(ranking("站点 · 前 10").getAllByRole("button")[0]).toHaveTextContent(
     "服务站 1",
@@ -351,7 +407,7 @@ it("keeps the parent metric, child metric, period and unit linked across the oil
   ).toHaveAttribute("aria-current", "page");
   await screen.findByRole("region", { name: "当前指标" });
   expect(focus().getByRole("group", { name: "指标路径" })).toHaveTextContent(
-    "油品销量汽油销量",
+    /油品销量.*汽油销量/,
   );
   expect(
     within(await screen.findByRole("table")).getByRole("row", { name: /当月/ }),
@@ -381,7 +437,7 @@ it("keeps the parent metric, child metric, period and unit linked across the oil
     "aria-selected",
     "true",
   );
-  fireEvent.click(focus().getByRole("button", { name: "油品销量" }));
+  fireEvent.click(focus().getByRole("button", { name: /^油品销量/ }));
   expect(
     screen.getByRole("heading", { name: "近七日走势 · 油品销量" }),
   ).toBeVisible();
@@ -399,23 +455,153 @@ it("retains discount detail in finance and employee pay in compensation", async 
       "button",
     ),
   ).toHaveLength(3);
-  const offers = within(focus.getByRole("group", { name: "按折扣项目" }));
-  expect(offers.getAllByRole("button")).toHaveLength(9);
-  fireEvent.click(offers.getByRole("button", { name: /折扣项目2/ }));
-  expect(
-    screen.getByRole("heading", { name: "近七日走势 · 折扣项目2" }),
-  ).toBeVisible();
+  expect(focus.queryByRole("button", { name: /折扣项目2/ })).toBeNull();
   const table = screen
-    .getByRole("columnheader", { name: /amoeba.discount.item/ })
+    .getByRole("columnheader", { name: "折扣项目" })
     .closest("table")!;
   expect(
     within(table).getAllByRole("button", { name: /折扣项目/ }),
   ).toHaveLength(9);
-  expect(within(table).getByText("amoeba.discount.total")).toBeVisible();
+  expect(within(table).getByText("项目合计与折扣总额不一致。")).toBeVisible();
+  expect(within(table).queryByText("100%")).toBeNull();
+  fireEvent.click(within(table).getByRole("button", { name: /折扣项目2/ }));
+  expect(
+    screen.getByRole("heading", { name: "近七日走势 · 折扣项目2" }),
+  ).toBeVisible();
+  expect(
+    within(table).getByRole("button", { name: /折扣项目2/, pressed: true }),
+  ).toBeVisible();
   expect(amoebaApi.employeeRanking).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("tab", { name: "即时薪酬" }));
   expect(await screen.findByText(/示例员工/)).toBeVisible();
   expect(amoebaApi.employeeRanking).toHaveBeenCalledWith(1, "2026-11");
+});
+
+it("keeps tiny losses on the negative side and labels incomplete gross profit", async () => {
+  await openBoard(units, [], (data) => {
+    data.metrics.gasgp.dims.d = -1;
+    data.metrics.nonoilgp.dims.d = 1000;
+    return data;
+  });
+  const gross = screen.getByRole("region", { name: "效益类" });
+  const axis = gross.querySelector("u")!;
+  const loss = gross.querySelector<HTMLElement>(".gross-track i.is-loss")!;
+  expect(
+    parseFloat(loss.style.left) + parseFloat(loss.style.width),
+  ).toBeLessThanOrEqual(parseFloat(axis.style.left));
+  expect(
+    within(gross).getByText("已报业务毛利小计").parentElement,
+  ).toHaveTextContent("999");
+  expect(within(gross).queryByText("四项业务毛利合计")).toBeNull();
+});
+
+it("uses proportional widths for sub-tonne sales without letting labels determine segment sizes", async () => {
+  await openBoard(units, [], (data) => {
+    data.metrics.gas.dims.d = 0.3;
+    data.metrics.die.dims.d = 0.1;
+    data.metrics.lng = { ...metric("lng", "LNG销量"), dims: { d: 0.06 } };
+    data.metrics.cng = { ...metric("cng", "CNG销量"), dims: { d: 0.04 } };
+    return data;
+  });
+  const sales = within(
+    screen.getByRole("region", { name: "分类销量与新能源" }),
+  );
+  const bar = sales.getByRole("img", {
+    name: /汽油销量 60.0%.*柴油销量 20.0%.*CNG销量 8.0%/,
+  });
+  const segments = Array.from(bar.querySelectorAll("i"));
+  expect(segments.map((segment) => segment.style.flexBasis)).toEqual([
+    "0px",
+    "0px",
+    "0px",
+    "0px",
+  ]);
+  expect(segments.map((segment) => Number(segment.style.flexGrow))).toEqual([
+    60, 20, 12, 8,
+  ]);
+});
+
+it("keeps a single reported offer selectable without claiming it is the total", async () => {
+  await openBoard(units, [], (data) => {
+    data.groups.find(({ category }) => category === "discount")!.metric_keys = [
+      "dis1",
+    ];
+    data.groups
+      .find(({ category }) => category === "profit")!
+      .metric_keys.push("profit");
+    return data;
+  });
+  fireEvent.click(screen.getByRole("tab", { name: "财务" }));
+  const table = within(
+    await screen.findByRole("table", { name: "九项折扣构成" }),
+  );
+  expect(screen.getAllByRole("button", { name: /^利润总额/ })).toHaveLength(1);
+  expect(table.getByRole("row", { name: /折扣项目1.*实绩/ })).toHaveTextContent(
+    "12 吨—",
+  );
+  expect(table.getByRole("row", { name: /已报折扣小计/ })).toHaveTextContent(
+    "12 吨—",
+  );
+  expect(table.queryByText("100%")).toBeNull();
+  fireEvent.click(table.getByRole("button", { name: /折扣项目1/ }));
+  expect(
+    table.getByRole("button", { name: /折扣项目1/, pressed: true }),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "当前指标" })).toHaveTextContent(
+    "实绩",
+  );
+});
+
+it("shows example shares with proportional bars when the nine items reconcile", async () => {
+  await openBoard(units, [], (data) => {
+    data.metrics.dis.dims.d = 108;
+    data.metrics.dis1.dims = {};
+    data.metrics.dis1.spark = [];
+    data.metrics.dis2.dims.d = 24;
+    data.metrics.dis3.dims.d = 0;
+    return data;
+  });
+  fireEvent.click(screen.getByRole("tab", { name: "财务" }));
+  const table = within(
+    await screen.findByRole("table", { name: "九项折扣构成" }),
+  );
+  expect(table.getByRole("columnheader", { name: "示例占比" })).toBeVisible();
+  const example = table.getByRole("row", { name: /折扣项目1 示例/ });
+  expect(within(example).getByRole("cell", { name: "11.1%" })).toBeVisible();
+  const reported = table.getByRole("row", { name: /折扣项目2 实绩/ });
+  expect(
+    within(reported).getByRole("cell", { name: "22.2%" }).querySelector("i"),
+  ).toHaveStyle({ width: `${(24 / 108) * 100}%` });
+  expect(table.getByRole("row", { name: /示例折扣合计/ })).toHaveTextContent(
+    "108 吨100%",
+  );
+});
+
+it("uses the full custom date range to average signed observations including zero and labels the last available date", async () => {
+  await openBoard(
+    units,
+    [],
+    (data) => {
+      data.metrics.oil.spark = [
+        ...(data.dim === "range" ? [{ date: "2026-11-01", value: -14 }] : []),
+        { date: "2026-11-24", value: -9 },
+        { date: "2026-11-27", value: 0 },
+        { date: "2026-11-29", value: 3 },
+      ];
+      return data;
+    },
+    "2026-11-01",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "整月日度测试区间" }));
+  const trend = within(
+    await screen.findByRole("region", { name: "近期经营走势" }),
+  );
+  expect(trend.getByText("最近有值日", { exact: false })).toHaveTextContent(
+    "2026-11-29",
+  );
+  expect(trend.getByText("日均值 · -5 吨")).toBeVisible();
+  expect(trend.getByText("2026-11-01 – 2026-11-30")).toBeVisible();
+  expect(trend.getByText("部分日期无数据。")).toBeVisible();
 });
 function ranking(heading: string) {
   return within(

@@ -13,7 +13,7 @@ from octop.infra.agents.experts.amoeba_maintainer import (
     AMOEBA_BOARD_MAINTAINER_TEMPLATE,
     amoeba_board_maintainer_id,
 )
-from octop.infra.amoeba.board_versions import seed_four_level_board
+from octop.infra.amoeba.board_versions import seed_bundled_boards
 from tests.support.app import octop_client, write_octop_config
 from tests.support.auth import TEST_PASSWORD, bearer, bootstrap_admin, create_user, login
 
@@ -42,7 +42,10 @@ async def test_board_version_lifecycle_and_audit(env) -> None:
     assert (await client.get(ACTIVE, headers=reader_auth)).json() == {"version": None}
 
     bundled = (await client.get(VERSIONS, headers=admin)).json()["versions"]
-    assert len(bundled) == 1
+    assert {version["name"] for version in bundled} == {
+        "V2 · 四级经营看板（日期区间版）",
+        "V3 · 经营驾驶舱",
+    }
     created = await client.post(VERSIONS, headers=admin, json=CREATE)
     assert created.status_code == 201, created.text
     version = created.json()
@@ -134,29 +137,37 @@ async def test_board_version_rejects_invalid_drafts(env, field, value, code) -> 
     assert (await client.get(VERSIONS, headers=admin)).json() == initial
 
 
-async def test_four_level_preset_preview_publish_and_restore(env) -> None:
+@pytest.mark.parametrize(
+    ("family", "name"), [("v2", "V2 · 四级经营看板（日期区间版）"), ("v3", "V3 · 经营驾驶舱")]
+)
+async def test_bundled_preset_preview_publish_and_restore(env, family: str, name: str) -> None:
     client, server, admin = env
     listing = (await client.get(VERSIONS, headers=admin)).json()
     assert listing["active_id"] is None
-    [preset] = listing["versions"]
-    assert preset["name"] == "V2 · 四级经营看板（日期区间版）"
+    [preset] = [version for version in listing["versions"] if version["name"] == name]
     version_id = preset["id"]
     source = (await client.get(f"{VERSIONS}/{version_id}", headers=admin)).json()["source"]
+    expected = (
+        Path(__file__).resolve().parents[2]
+        / "dashboard/src/pages/Amoeba/versions"
+        / f"Board{family.upper()}.tsx"
+    )
+    assert source == expected.read_text(encoding="utf-8")
     assert sha256(source.encode()).hexdigest() == preset["source_sha256"]
-    assert version_id == f"v2-{preset['source_sha256'][:24]}"
+    assert version_id == f"{family}-{preset['source_sha256'][:24]}"
     assert (await client.get(ACTIVE, headers=admin)).json() == {"version": None}
     published = await client.put(ACTIVE, headers=admin, json={"version_id": version_id})
     assert published.json()["version"]["source"] == source
     repo = server.services.repos.amoeba_board_version_repo
-    seed_four_level_board(repo)
+    seed_bundled_boards(repo)
     assert (await client.get(ACTIVE, headers=admin)).json() == published.json()
     assert (await client.put(ACTIVE, headers=admin, json={"version_id": None})).json() == {
         "version": None
     }
     await client.patch(f"{VERSIONS}/{version_id}", headers=admin, json={"archived": True})
-    seed_four_level_board(repo)
+    seed_bundled_boards(repo)
     assert (await client.get(VERSIONS, headers=admin)).json() == {
-        "versions": [{**preset, "archived": True}],
+        "versions": [{**v, "archived": True} if v == preset else v for v in listing["versions"]],
         "active_id": None,
     }
 

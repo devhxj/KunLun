@@ -525,11 +525,11 @@ it("protects the default version from archiving and updates the archived draft r
   ).toBeDisabled();
 });
 
-it("switches from V1 to the bundled V2 and back in version management without publishing", async () => {
+it.each(["v2", "v3"])("previews %s and restores V1", async (family) => {
   const preset = {
     ...draft,
-    id: `v2-${draft.source_sha256.slice(0, 24)}`,
-    name: "V2 · 四级经营看板",
+    id: `${family}-${draft.source_sha256.slice(0, 24)}`,
+    name: family === "v3" ? "V3 · 经营驾驶舱" : "V2 · 四级经营看板",
     created_by: null,
   };
   vi.mocked(amoebaVersionsApi.list).mockResolvedValue({
@@ -540,7 +540,9 @@ it("switches from V1 to the bundled V2 and back in version management without pu
   setup("/amoeba", "user", ["amoeba_edit"]);
   await screen.findByRole("heading", { name: "Built-in board" });
   fireEvent.click(button("edit"));
-  const toolbar = screen.getByRole("group", { name: "amoeba.versions.manage" });
+  const toolbar = screen.getByRole("group", {
+    name: "amoeba.versions.manage",
+  });
   for (const action of within(toolbar).getAllByRole("button")) {
     expect(action).toHaveAccessibleName();
     expect(action.textContent).toBe("");
@@ -610,15 +612,20 @@ it("switches from V1 to the bundled V2 and back in version management without pu
   expect(amoebaVersionsApi.publish).not.toHaveBeenCalled();
 });
 
-it("reviews submitted drafts and disables unavailable versions in version management", async () => {
+it.each([
+  { ...draft, id: `v3-${draft.source_sha256.slice(0, 24)}` },
+  { ...draft, created_by: null },
+  { ...draft, created_by: null, id: `v3-${"f".repeat(24)}` },
+])("reviews non-preset $id by $created_by", async (candidate) => {
   vi.mocked(amoebaVersionsApi.list).mockResolvedValue({
     versions: [
-      draft,
+      candidate,
       { ...otherDraft, archived: true },
       { ...activeVersion, sdk_version: 99 },
     ],
     active_id: null,
   });
+  vi.mocked(amoebaVersionsApi.get).mockResolvedValue(candidate);
   setup();
   await screen.findByRole("heading", { name: "Built-in board" });
   fireEvent.click(button("edit"));
@@ -633,9 +640,9 @@ it("reviews submitted drafts and disables unavailable versions in version manage
   await within(manager).findByText(otherDraft.name);
   expect(switchButton(otherDraft.name)).toBeDisabled();
   expect(switchButton(activeVersion.name)).toBeDisabled();
-  fireEvent.click(switchButton(draft.name));
+  fireEvent.click(switchButton(candidate.name));
   expect(await screen.findByRole("textbox", { name: "source" })).toHaveValue(
-    draft.source,
+    candidate.source,
   );
   expect(loadBoardModule).not.toHaveBeenCalled();
 });

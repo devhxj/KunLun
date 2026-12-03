@@ -30,7 +30,13 @@ export function yesterdayInZone(timezone: string, now = new Date()) {
     .format(format);
 }
 
-type Selection = { dim: AmoebaDim; anchor: string; from?: string };
+type Selection = {
+  dim: AmoebaDim;
+  anchor: string;
+  from?: string;
+  /** Original cutoff when a board opens on an earlier reported business day. */
+  requestedDay?: string;
+};
 export function resolveBoardPeriod(selection: Selection, yesterday: string) {
   const { dim, anchor } = selection;
   if (dim === "range") {
@@ -56,6 +62,8 @@ function usePeriodSelection(yesterday: string) {
   return {
     ...interval,
     yesterday,
+    initialDay: explicit === undefined,
+    requestedDay: explicit?.requestedDay,
     select,
     setDim: (dim: AmoebaDim) =>
       select({ dim, anchor: interval.asof, from: interval.start }),

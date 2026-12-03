@@ -86,6 +86,14 @@ function compatible(version: BoardVersionMeta) {
   return version.sdk_version === BOARD_SDK_VERSION;
 }
 
+function isBundledPreset(version: BoardVersionMeta) {
+  const digest = version.source_sha256.slice(0, 24);
+  return (
+    version.created_by === null &&
+    (version.id === `v2-${digest}` || version.id === `v3-${digest}`)
+  );
+}
+
 function checkExecutionAllowed() {
   try {
     // Compile an empty function to detect a CSP that prohibits dynamic code.
@@ -363,18 +371,19 @@ function BoardEditor() {
       void runVersion(active, request);
     } else if (
       versions.some(
-        (entry) =>
-          entry.id === id &&
-          !entry.archived &&
-          id === `v2-${entry.source_sha256.slice(0, 24)}`,
+        (entry) => entry.id === id && !entry.archived && isBundledPreset(entry),
       )
     ) {
-      // Only the server's bundled preset has this content-derived ID. Submitted drafts use ULIDs.
+      // Bundled presets have content-derived IDs. Submitted drafts use ULIDs.
       setFirstLoad(true);
       void amoebaVersionsApi.get(id).then(
         (version) => {
           if (request !== runRequest.current) return;
-          if (version.archived) {
+          if (
+            version.id !== id ||
+            version.archived ||
+            !isBundledPreset(version)
+          ) {
             setFirstLoad(false);
             void refreshList();
             openReview(id);

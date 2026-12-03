@@ -43,6 +43,7 @@ export interface AmoebaMetricCard {
 }
 
 export interface AmoebaOverview {
+  latest_reported_date?: string | null;
   unit_values?: Record<number, Partial<Record<string, number>>>;
   asof: string | null;
   dim: AmoebaDim;

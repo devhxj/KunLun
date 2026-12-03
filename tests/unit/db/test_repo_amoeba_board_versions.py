@@ -142,16 +142,21 @@ def test_snapshot_metadata_and_submitter_deletion(db: DatabasePool) -> None:
     assert [row.created_by for row in repo.list_all()] == [None, None]
 
 
-@pytest.mark.parametrize("published", ["legacy", "current", "user", "builtin"])
-def test_sync_v2_removes_only_retired_presets_and_preserves_publication(
-    db: DatabasePool, published: str
+@pytest.mark.parametrize(("family", "other_family"), [("v2", "v3"), ("v3", "v2")])
+@pytest.mark.parametrize("published", ["legacy", "current", "other", "user", "builtin"])
+def test_sync_removes_only_retired_presets_of_the_same_family(
+    db: DatabasePool, published: str, family: str, other_family: str
 ) -> None:
     repo = AmoebaBoardVersionRepo(db)
     user_id = UserRepo(db).create(username="editor", role="admin")
     draft = _version(repo, user_id, name="V2 custom")
     UserRepo(db).delete(user_id)
     digests = [hashlib.sha256(text.encode()).hexdigest() for text in ("first", "second", "latest")]
-    ids = ["v2-" + digest[:24] for digest in digests]
+    ids = [f"{family}-{digest[:24]}" for digest in digests]
+    repo.sync_bundled(
+        family=other_family, name="Other", source="latest", source_sha256=digests[-1], sdk_version=1
+    )
+    other_id = f"{other_family}-{digests[-1][:24]}"
     with db.transaction() as conn:
         for key, digest, source in zip(ids, digests, ("first", "second", "latest"), strict=True):
             conn.execute(
@@ -159,15 +164,23 @@ def test_sync_v2_removes_only_retired_presets_and_preserves_publication(
                 "sdk_version,created_at) VALUES (?, 'V2', ?, ?, 1, 123)",
                 (key, digest, source),
             )
-    previous = {"legacy": ids[0], "current": ids[2], "user": draft.id, "builtin": None}[published]
+    previous = {
+        "legacy": ids[0],
+        "current": ids[2],
+        "other": other_id,
+        "user": draft.id,
+        "builtin": None,
+    }[published]
     repo.set_active(previous, actor="editor", supported_sdk_version=1)
     repo.update_meta(
         ids[2], actor="editor", name="My V2", note="keep", archived=published != "current"
     )
     for _ in range(2):
-        repo.sync_bundled_v2(name="V2", source="latest", source_sha256=digests[-1], sdk_version=1)
+        repo.sync_bundled(
+            family=family, name="Preset", source="latest", source_sha256=digests[-1], sdk_version=1
+        )
     versions, active = repo.list_with_active()
-    assert {v.id for v in versions} == {draft.id, ids[2]}
+    assert {v.id for v in versions} == {draft.id, other_id, ids[2]}
     assert active == (ids[2] if published == "legacy" else previous)
     kept = repo.get(ids[2])
     assert kept is not None
@@ -175,7 +188,7 @@ def test_sync_v2_removes_only_retired_presets_and_preserves_publication(
         "My V2",
         "keep",
         "latest",
-        published in {"builtin", "user"},
+        published in {"builtin", "user", "other"},
     )
     assert all(repo.get(key) is None for key in ids[:2])
     if published == "legacy":
@@ -187,11 +200,11 @@ def test_sync_v2_removes_only_retired_presets_and_preserves_publication(
 def test_updated_preset_keeps_its_name_note_and_default(db: DatabasePool) -> None:
     repo = AmoebaBoardVersionRepo(db)
     first, second = [hashlib.sha256(s.encode()).hexdigest() for s in ("old", "new")]
-    repo.sync_bundled_v2(name="V2", source="old", source_sha256=first, sdk_version=1)
+    repo.sync_bundled(family="v2", name="V2", source="old", source_sha256=first, sdk_version=1)
     old_id = f"v2-{first[:24]}"
     repo.update_meta(old_id, actor="editor", name="四级经营看板V2", note="保留说明")
     repo.set_active(old_id, actor="editor", supported_sdk_version=1)
-    repo.sync_bundled_v2(name="V2", source="new", source_sha256=second, sdk_version=1)
+    repo.sync_bundled(family="v2", name="V2", source="new", source_sha256=second, sdk_version=1)
     current = repo.get_active()
     assert current is not None
     assert (current.name, current.note, current.source) == ("四级经营看板V2", "保留说明", "new")

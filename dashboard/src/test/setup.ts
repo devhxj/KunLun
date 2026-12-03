@@ -56,6 +56,45 @@ afterEach(() => {
 });
 
 if (typeof window !== "undefined") {
+  // Node 22+ exposes an experimental global ``localStorage`` that is
+  // ``undefined`` unless the process is started with ``--localstorage-file``.
+  // Because ``window === globalThis`` under jsdom, that undefined global
+  // shadows jsdom's own Storage, so ``window.localStorage`` reads undefined
+  // and any component or test that touches it throws. Install a small
+  // in-memory Storage when the real one is missing.
+  if (!window.localStorage || !window.sessionStorage) {
+    class MemoryStorage implements Storage {
+      private store = new Map<string, string>();
+      get length() {
+        return this.store.size;
+      }
+      clear() {
+        this.store.clear();
+      }
+      getItem(key: string) {
+        return this.store.has(key) ? this.store.get(key)! : null;
+      }
+      key(index: number) {
+        return [...this.store.keys()][index] ?? null;
+      }
+      removeItem(key: string) {
+        this.store.delete(key);
+      }
+      setItem(key: string, value: string) {
+        this.store.set(key, String(value));
+      }
+    }
+    for (const name of ["localStorage", "sessionStorage"] as const) {
+      if (!window[name]) {
+        Object.defineProperty(window, name, {
+          configurable: true,
+          writable: true,
+          value: new MemoryStorage(),
+        });
+      }
+    }
+  }
+
   // matchMedia
   if (!window.matchMedia) {
     Object.defineProperty(window, "matchMedia", {

@@ -572,6 +572,8 @@ The KunLun three-level dashboard queries live operating data through the Amoeba 
 
 The operations dashboard adds a four-level view and custom date ranges. Authorized editors can chat with the maintenance expert, preview board versions, and publish them. Personal boards support custom names, drag-and-drop HTML replacement, and sharing by role or department.
 
+Version management includes the bundled V3 Operations Cockpit. The four-level dashboard updates its overview and topic charts and labels sample figures for metrics that lack source data.
+
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## 🔗 Related projects

@@ -25,7 +25,7 @@ from octop.infra.agents.manager import AgentManager
 from octop.infra.agents.plugins.manager import PluginManager
 from octop.infra.agents.providers.store import sync_provider_preset_models
 from octop.infra.agents.subagents.catalog import SubagentCatalog, default_package_root
-from octop.infra.amoeba.board_versions import seed_four_level_board
+from octop.infra.amoeba.board_versions import seed_bundled_boards
 from octop.infra.control.mobile.config_probe import ensure_mobile_capabilities_probed
 from octop.infra.cron.manager import CronManager
 from octop.infra.db.factory import open_database, should_defer_control_plane_db
@@ -497,7 +497,7 @@ class OctopServer:
         assert self.plugin_manager is not None
 
         await asyncio.get_running_loop().run_in_executor(
-            None, seed_four_level_board, self.services.repos.amoeba_board_version_repo
+            None, seed_bundled_boards, self.services.repos.amoeba_board_version_repo
         )
 
         added = await asyncio.get_running_loop().run_in_executor(

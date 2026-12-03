@@ -97,7 +97,13 @@ class BoardData(Protocol):
 
 
 class LiveBoardData:
-    def __init__(self, snapshots: list[SnapshotRow], budgets: list[BudgetRow]) -> None:
+    def __init__(
+        self,
+        snapshots: list[SnapshotRow],
+        budgets: list[BudgetRow],
+        latest_reported_date: str | None = None,
+    ) -> None:
+        self.latest_reported_date = latest_reported_date
         self._snapshots: dict[int, dict[tuple[str, str], float]] = {}
         self._budgets: dict[int, dict[tuple[str, str], float]] = {}
         for dept, day, key, value in snapshots:
@@ -179,7 +185,7 @@ async def query_board_data(
     metrics: list[AmoebaMetricRow],
     reporting_date: date | None = None,
     range_start: date | None = None,
-) -> tuple[BoardData, date | None]:
+) -> tuple[LiveBoardData, date | None]:
     if not department_ids:
         return LiveBoardData([], []), None
     unit_keys = await asyncio.to_thread(
@@ -212,6 +218,7 @@ async def query_board_data(
         date_to=end,
     )
     snapshots: list[SnapshotRow] = []
+    latest: date | None = None
     for row in data["rows"]:
         dept = unit_keys.get(str(row.get("unit_key", "")))
         day = row.get("date")
@@ -223,12 +230,21 @@ async def query_board_data(
             and start <= day <= end
             and key in metric_keys
             and isinstance(value, (int, float))
+            and not isinstance(value, bool)
             and isfinite(value)
         ):
+            try:
+                reported_day = date.fromisoformat(day)
+            except ValueError:
+                continue
+            if reported_day.isoformat() != day:
+                continue
             snapshots.append((dept, day, key, float(value)))
-    if not snapshots and reporting_date is None:
+            if latest is None or reported_day > latest:
+                latest = reported_day
+    asof = reporting_date or latest
+    if asof is None:
         return LiveBoardData([], []), None
-    asof = reporting_date or date.fromisoformat(max(row[1] for row in snapshots))
     periods = [asof.strftime("%Y-%m"), str(asof.year)]
     budget_keys = [metric.metric_key for metric in metrics]
     budgets: list[BudgetRow] = []
@@ -245,4 +261,4 @@ async def query_board_data(
             and isfinite(value)
         ):
             budgets.append((dept, period, key, float(value)))
-    return LiveBoardData(snapshots, budgets), asof
+    return LiveBoardData(snapshots, budgets, latest.isoformat() if latest else None), asof

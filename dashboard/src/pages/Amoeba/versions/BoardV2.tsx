@@ -36,8 +36,8 @@ import {
   BoardPeriodPicker,
   useBoardPeriod,
   OrganizationPicker,
-  ReportMetricGroup,
   PumpjackLoader,
+  SectionIcon,
   SharedBoardView,
   TrendExplorer,
   useBoardLocale,
@@ -46,7 +46,6 @@ import {
   useSharedBoards,
   useEmployeeRanking,
   useBoardTree,
-  MeterList,
   MetricIcon,
   isDemoCard,
   toneOf,
@@ -108,7 +107,6 @@ const labels = {
     drivers: "相关经营指标",
     gross: "毛利来源",
     allocation: "按承担业务",
-    offers: "按折扣项目",
     linkedDetail: "走势与分站明细",
     viewMetric: "点击指标查看构成、走势和辖内排名",
     metric: "当前指标",
@@ -124,9 +122,28 @@ const labels = {
     cancel: "取消",
     restricted: "当前仅显示账号可见的经营机构。",
     discMix: "九项折扣构成",
+    offerItem: "折扣项目",
+    offerRule: "口径",
+    offerShare: "占比",
+    offerExampleShare: "示例占比",
+    offerExampleTotal: "示例折扣合计",
+    offerTotal: "折扣合计",
+    offerReported: "已报折扣小计",
+    offerIncomplete: "仅显示已提供的折扣项目。",
+    offerMismatch: "项目合计与折扣总额不一致。",
+    reported: "实绩",
     budgetRail: "预算",
     demo: "示例",
     demoHint: "数据源尚未提供该指标，此处为示例占位值。",
+    demoNoRank: "该指标为示例数据，接入真实数据后显示分站排名。",
+    sections: {
+      core: "核心指标",
+      category: "分类销量",
+      profit: "效益构成",
+      ops: "经营指标",
+      pay: "即时薪酬",
+      discount: "折扣构成",
+    } as Record<string, string>,
   },
   en: {
     province: "Province",
@@ -178,7 +195,6 @@ const labels = {
     drivers: "Related operating metrics",
     gross: "Sources of gross profit",
     allocation: "By funding business",
-    offers: "By discount item",
     linkedDetail: "Trend and station detail",
     viewMetric: "Select a metric to see its breakdown, trend and unit rankings",
     metric: "Selected metric",
@@ -194,18 +210,37 @@ const labels = {
     cancel: "Cancel",
     restricted: "Showing the organizations available to your account.",
     discMix: "Discount breakdown",
+    offerItem: "Discount item",
+    offerRule: "Basis",
+    offerShare: "Share",
+    offerExampleShare: "Example share",
+    offerExampleTotal: "Example discount total",
+    offerTotal: "Total discounts",
+    offerReported: "Reported discount subtotal",
+    offerIncomplete: "Only available discount items are shown.",
+    offerMismatch: "The item sum differs from the reported total.",
+    reported: "Reported",
     budgetRail: "Budget",
     demo: "Example",
-    demoHint: "The source does not supply this metric yet; the figure is an example.",
+    demoHint:
+      "The source does not supply this metric yet; the figure is an example.",
+    demoNoRank:
+      "Example figures; unit rankings appear once the source serves this metric.",
+    sections: {
+      core: "Key metrics",
+      category: "Sales by category",
+      profit: "Gross profit",
+      ops: "Operating metrics",
+      pay: "Real-time pay",
+      discount: "Discount breakdown",
+    } as Record<string, string>,
   },
 };
 
 // A group describes the business relationship. Operating drivers can have different units.
 const metricLinks: Record<
   string,
-  Partial<
-    Record<"parts" | "drivers" | "gross" | "allocation" | "offers", string[]>
-  >
+  Partial<Record<"parts" | "drivers" | "gross" | "allocation", string[]>>
 > = {
   oil: { parts: ["gas", "die"], drivers: ["guntimes", "gunvol", "lossrate"] },
   gas: { drivers: ["eff", "dis_gas"] },
@@ -232,20 +267,8 @@ const metricLinks: Record<
   nonPay: { drivers: ["nonoilgp"] },
   dis: {
     allocation: ["dis_gas", "dis_die", "dis_non"],
-    offers: [
-      "dis1",
-      "dis2",
-      "dis3",
-      "dis4",
-      "dis5",
-      "dis6",
-      "dis7",
-      "dis8",
-      "dis9",
-    ],
     drivers: ["dis_onoff"],
   },
-  dis_onoff: { parts: ["dis5", "dis7", "dis8"] },
 };
 
 const styles = `
@@ -280,9 +303,8 @@ const styles = `
 .amoeba-v2 .overview-kpi:is(:hover,:focus-visible) {border-color:var(--tone);box-shadow:0 5px 16px rgba(120,84,40,.11);transform:translateY(-1px)}
 .amoeba-v2 .overview-kpi:focus-visible {outline:2px solid var(--board-brand);outline-offset:-2px}
 .amoeba-v2 .overview-kpi-name {display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;line-height:1.4;color:var(--board-ink-2)}
-.amoeba-v2 .overview-kpi-name > span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.amoeba-v2 .overview-kpi-name > .kpi-label {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .amoeba-v2 .overview-kpi-name > svg:last-child {margin-inline-start:auto;flex:none;color:var(--board-hint)}
-.amoeba-v2 .overview-kpi .icon-inline {display:grid;place-items:center;flex:none;color:var(--tone)}
 .amoeba-v2 .overview-kpi-value {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px;font-size:clamp(19px,2cqw,27px);line-height:1.1;font-weight:650;letter-spacing:-.04em}
 .amoeba-v2 .overview-kpi-value small {font-size:12px;font-weight:500;letter-spacing:0;color:var(--board-muted)}
 .amoeba-v2 .change-pill {display:inline-flex;align-items:center;gap:3px;align-self:start;padding:2px 7px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap}
@@ -312,7 +334,7 @@ const styles = `
 .amoeba-v2 .mix-total b {font-size:clamp(21px,2.3cqw,28px);font-weight:650;letter-spacing:-.04em;line-height:1.1}
 .amoeba-v2 .mix-total small {font-size:12px;color:var(--board-muted)}
 .amoeba-v2 .mix-bar {display:flex;gap:2px;height:30px;margin-bottom:11px}
-.amoeba-v2 .mix-bar > i {min-width:2px;border-radius:3px;background:var(--tone);display:grid;place-items:center;color:#fff;font-size:11px;font-weight:650;font-style:normal;overflow:hidden}
+.amoeba-v2 .mix-bar > i {min-width:0;border-radius:3px;background:var(--tone);display:grid;place-items:center;color:#fff;font-size:11px;font-weight:650;font-style:normal;overflow:hidden}
 .amoeba-v2 .mix-legend {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 14px;margin:0}
 .amoeba-v2 .mix-legend > div {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:baseline;gap:7px;font-size:13px}
 .amoeba-v2 .mix-legend i {width:8px;height:8px;border-radius:2px;background:var(--tone);align-self:center}
@@ -327,13 +349,12 @@ const styles = `
 /* gross profit: diverging bars on a shared zero axis */
 .amoeba-v2 .gross-rows {display:grid;gap:11px;margin:0}
 .amoeba-v2 .gross-rows > div {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 8px;font-size:13px}
-.amoeba-v2 .gross-rows dt {display:flex;align-items:center;gap:6px;min-width:0;color:var(--board-muted)}
-.amoeba-v2 .gross-rows dt > svg {flex:none;color:var(--tone)}
-.amoeba-v2 .gross-rows dt > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.amoeba-v2 .gross-rows dt {display:flex;align-items:center;gap:6px;min-width:0;color:var(--board-muted);--tone:var(--board-hint)}
+.amoeba-v2 .gross-rows dt > .gross-label {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .amoeba-v2 .gross-rows dd {margin:0;font-weight:650;white-space:nowrap;font-variant-numeric:tabular-nums}
 .amoeba-v2 .gross-rows dd.is-loss {color:var(--board-up)}
 .amoeba-v2 .gross-track {grid-column:1 / -1;position:relative;height:11px;border-radius:3px;background:var(--board-track);overflow:hidden}
-.amoeba-v2 .gross-track > i {position:absolute;inset-block:0;background:var(--tone);border-radius:3px}
+.amoeba-v2 .gross-track > i {position:absolute;inset-block:0;background:var(--tone-blue);border-radius:3px}
 .amoeba-v2 .gross-track > i.is-loss {background:var(--board-up)}
 .amoeba-v2 .gross-track > u {position:absolute;inset-block:-1px;width:1px;background:var(--board-ink-2);opacity:.5;z-index:1}
 .amoeba-v2 .gross-foot {display:flex;justify-content:space-between;gap:8px;margin-top:11px;padding-top:9px;border-top:1px dashed var(--board-line);font-size:12px;color:var(--board-muted)}
@@ -371,24 +392,69 @@ const styles = `
   .amoeba-v2 .overview-kpi {padding:11px 12px 10px}
   .amoeba-v2 .kpi-spark {height:24px}
 }
-.amoeba-v2 .mast {padding:8px 0 15px;border-bottom:2px solid var(--board-brand)}
-.amoeba-v2 .controls {gap:8px;max-width:100%;margin-inline-start:auto}
+.amoeba-v2 .mast {padding:8px 0 15px;border-bottom:2px solid var(--board-brand)}.amoeba-v2 .controls {gap:8px;max-width:100%;margin-inline-start:auto}
 .amoeba-v2 .controls button.refresh-button {width:32px;height:32px;background:var(--board-card);border:1px solid var(--board-line);border-radius:7px;color:var(--board-ink-2);box-shadow:none}
 .amoeba-v2 .controls button.refresh-button:hover {border-color:var(--board-brand-line);color:var(--board-brand);background:var(--board-brand-soft)}
+.amoeba-v2 .topic-section {margin:16px 0}
+.amoeba-v2 .topic-section-head {display:flex;align-items:center;gap:9px;margin:0 0 10px}
+.amoeba-v2 .topic-section-head h2 {display:flex;align-items:center;gap:7px;font-size:15px}
+.amoeba-v2 .topic-section-head h2 > svg {flex:none;color:var(--board-brand)}
+.amoeba-v2 .topic-section-head .caption {font-size:12px}
+.amoeba-v2 .topic-section-head::after {content:"";flex:1;height:1px;background:var(--board-line)}
+.amoeba-v2 .topic-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(222px,100%),1fr));gap:10px}
+/* A short section must not leave one lonely card beside a wide gap. */
+.amoeba-v2 .topic-grid[data-count="1"] {grid-template-columns:minmax(0,min(100%,360px))}
+.amoeba-v2 .topic-grid[data-count="2"] {grid-template-columns:repeat(2,minmax(0,1fr))}
+.amoeba-v2 .topic-grid[data-count="3"] {grid-template-columns:repeat(3,minmax(0,1fr))}
+@container (max-width:680px) {
+  .amoeba-v2 .topic-grid[data-count="3"] {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:460px) {
+  .amoeba-v2 .topic-grid,.amoeba-v2 .topic-grid[data-count="2"],.amoeba-v2 .topic-grid[data-count="3"] {grid-template-columns:minmax(0,1fr)}
+}
+.amoeba-v2 .topic-card {position:relative;min-width:0;display:grid;align-content:start;gap:7px;padding:13px 14px 12px;overflow:hidden;text-align:start;font:inherit;color:var(--board-ink);background:var(--board-card);border:1px solid var(--board-line);border-radius:11px;box-shadow:var(--board-shadow);cursor:pointer;transition:border-color .16s,box-shadow .16s,transform .16s}
+.amoeba-v2 .topic-card::before {content:"";position:absolute;inset-inline:0;top:0;height:3px;background:var(--tone)}
+.amoeba-v2 .topic-card:is(:hover,:focus-visible) {border-color:var(--tone);box-shadow:0 5px 16px rgba(120,84,40,.11);transform:translateY(-1px)}
+.amoeba-v2 .topic-card:focus-visible {outline:2px solid var(--board-brand);outline-offset:-2px}
+.amoeba-v2 .topic-card[aria-pressed=true] {border-color:var(--tone);box-shadow:0 0 0 1px var(--tone) inset}
+.amoeba-v2 .topic-card-name {display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;line-height:1.4;color:var(--board-ink-2)}
+.amoeba-v2 .topic-card-name > .topic-label {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.amoeba-v2 .topic-card-name > svg:last-child {margin-inline-start:auto;flex:none;color:var(--board-hint)}
+.amoeba-v2 .topic-card-value {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px;font-size:clamp(18px,1.9cqw,24px);line-height:1.1;font-weight:650;letter-spacing:-.04em}
+.amoeba-v2 .topic-card-value small {font-size:12px;font-weight:500;letter-spacing:0;color:var(--board-muted)}
+.amoeba-v2 .topic-card-foot {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--board-muted)}
+.amoeba-v2 .topic-card-note {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.amoeba-v2 .offer-table {width:100%;margin-top:10px;border-collapse:separate;border-spacing:0;background:var(--board-card);border:1px solid var(--board-line);border-radius:11px;overflow:hidden;box-shadow:var(--board-shadow);font-size:13px}
+.amoeba-v2 .offer-table caption {padding:11px 14px 2px;text-align:start;font-weight:650;color:var(--board-ink)}
+.amoeba-v2 .offer-table :is(th,td) {padding:8px 14px;text-align:start;border-bottom:1px solid var(--board-line-2);white-space:nowrap}
+.amoeba-v2 .offer-table thead th {font-size:12px;font-weight:600;color:var(--board-muted);background:var(--board-soft)}
+.amoeba-v2 .offer-table .num {text-align:end;font-variant-numeric:tabular-nums}
+.amoeba-v2 .offer-table tbody tr:hover {background:var(--board-soft)}
+.amoeba-v2 .offer-table tbody tr:last-child :is(th,td) {border-bottom:0}
+.amoeba-v2 .offer-table tfoot :is(th,td) {font-weight:650;background:var(--board-soft);border-top:1px solid var(--board-line);border-bottom:0}
+.amoeba-v2 .offer-table button {padding:0;border:0;background:none;font:inherit;font-weight:600;color:var(--board-ink);cursor:pointer;text-align:start}
+.amoeba-v2 .offer-table button:hover,.amoeba-v2 .offer-table button[aria-pressed=true] {color:var(--board-brand)}
+.amoeba-v2 .offer-rule {font-size:12px;color:var(--board-muted);white-space:normal}
+.amoeba-v2 .offer-share {display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.amoeba-v2 .offer-share > span {width:clamp(48px,9cqw,110px);height:6px;border-radius:3px;background:var(--board-track);overflow:hidden}
+.amoeba-v2 .offer-share > span > i {display:block;height:100%;border-radius:3px;background:var(--tone-blue)}
+@container (max-width:620px) {.amoeba-v2 .offer-table .offer-rule {display:none}}
 .amoeba-v2 .report-group {margin:14px 0;min-width:0}
 .amoeba-v2 .report-group > .rank {margin-top:12px}
-.amoeba-v2 .metric-focus {scroll-margin-block-start:8px;display:grid;gap:12px;background:var(--board-card);border:1px solid var(--board-line);border-inline-start:3px solid var(--board-brand);border-radius:8px;padding:14px 16px;margin:14px 0}
+.amoeba-v2 .metric-focus {scroll-margin-block-start:8px;display:grid;gap:12px;background:linear-gradient(100deg,var(--board-brand-soft),var(--board-card) 40%);border:1px solid var(--board-line);border-inline-start:3px solid var(--board-brand);border-radius:11px;padding:14px 16px;margin:14px 0;box-shadow:var(--board-shadow)}
 .amoeba-v2 .focus-head,.amoeba-v2 .metric-crumbs,.amoeba-v2 .metric-links {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .amoeba-v2 .focus-head {justify-content:space-between}
 .amoeba-v2 .metric-crumbs {font-size:14px;gap:5px}
 .amoeba-v2 .metric-crumbs button {color:var(--board-brand);padding:2px;border:0;background:transparent;cursor:pointer}
 .amoeba-v2 .focus-action {display:inline-flex;align-items:center;gap:5px;color:var(--board-brand);background:var(--board-soft);border:1px solid var(--board-line);border-radius:5px;padding:5px 9px;cursor:pointer}
 .amoeba-v2 .metric-links h3 {font-size:12px;color:var(--board-muted);min-width:6em}
-.amoeba-v2 .metric-links button {display:inline-flex;align-items:center;gap:6px;padding:5px 8px;background:var(--board-paper);color:var(--board-ink);border:1px solid var(--board-line);border-radius:5px;cursor:pointer}
-.amoeba-v2 .metric-links button:hover {border-color:var(--board-brand)}
-.amoeba-v2 .report-group button[aria-pressed=true] {outline:2px solid var(--board-brand);outline-offset:-2px}
-.amoeba-v2 .rank .rank-name {position:relative;display:grid;gap:3px}
-.amoeba-v2 .rank .rank-name i {height:3px;background:var(--board-brand);opacity:.55;border-radius:2px}
+.amoeba-v2 .metric-links button {display:inline-flex;align-items:center;gap:6px;padding:5px 9px;background:var(--board-card);color:var(--board-ink);border:1px solid var(--board-line);border-radius:999px;cursor:pointer}
+.amoeba-v2 .metric-links button:hover {border-color:var(--board-brand);color:var(--board-brand)}
+.amoeba-v2 .metric-links button b {font-variant-numeric:tabular-nums}
+/* The topic cards carry their own pressed state; keep the outline for the rest. */
+.amoeba-v2 .report-group button:not(.topic-card)[aria-pressed=true] {outline:2px solid var(--board-brand);outline-offset:-2px}
+.amoeba-v2 .rank .rank-name {position:relative;display:grid;gap:4px}
+.amoeba-v2 .rank .rank-name i {height:5px;border-radius:3px;background:var(--tone-blue);opacity:.9}
 .amoeba-v2 .path {gap:5px;color:var(--board-muted);margin:12px 0;min-height:24px}
 .amoeba-v2 :is(.path,.rank) button {font:inherit;cursor:pointer;color:inherit}
 .amoeba-v2 button:focus-visible {outline:2px solid var(--board-brand);outline-offset:2px}
@@ -435,17 +501,24 @@ const styles = `
 .amoeba-v2 .rank small {color:var(--board-muted)}
 .amoeba-v2 .section-head {margin:20px 0 10px}
 .amoeba-v2 .rank-grid {grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));align-items:start}
-.amoeba-v2 .rank,.amoeba-v2 .detail {border:1px solid var(--board-line);background:var(--board-card);border-radius:8px;overflow:hidden}
+.amoeba-v2 .rank,.amoeba-v2 .detail {border:1px solid var(--board-line);background:var(--board-card);border-radius:11px;overflow:hidden;box-shadow:var(--board-shadow)}
 .amoeba-v2 .rank h3,.amoeba-v2 .detail {padding:14px}
-.amoeba-v2 .rank h3 {border-bottom:1px solid var(--board-line);background:var(--board-soft)}
+.amoeba-v2 .rank h3 {border-bottom:1px solid var(--board-line);background:var(--board-soft);font-size:13px}
 .amoeba-v2 .rank ol {list-style:none;padding:0 12px;margin:0;max-height:27rem;overflow:auto}
 .amoeba-v2 .rank li + li {border-top:1px solid var(--board-line-2)}
 .amoeba-v2 .rank button {display:grid;grid-template-columns:2ch minmax(0,1fr) auto 14px;align-items:center;gap:8px;width:100%;padding:9px 0;border:0;text-align:start;background:transparent}
 .amoeba-v2 .rank button:hover {background:var(--board-soft);color:var(--board-brand)}
 .amoeba-v2 .rank button span {overflow-wrap:anywhere}
-.amoeba-v2 .empty {padding:16px}.amoeba-v2 .detail table {width:100%;border-collapse:collapse;margin-top:8px}
-.amoeba-v2 .detail :is(th,td) {padding:7px 4px;border-bottom:1px solid var(--board-line-2);text-align:start}
-.amoeba-v2 .detail p {margin-top:8px}
+.amoeba-v2 .rank button b {font-variant-numeric:tabular-nums;font-weight:650}
+/* The leaders carry a touch more weight; the rest stay recessive. */
+.amoeba-v2 .rank li:nth-child(-n+3) .rank-name {font-weight:600}
+.amoeba-v2 .rank li:nth-child(-n+3) small {color:var(--board-brand);font-weight:700}
+.amoeba-v2 .empty {padding:16px}
+.amoeba-v2 .detail table {width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}
+.amoeba-v2 .detail :is(th,td) {padding:8px 4px;border-bottom:1px solid var(--board-line-2);text-align:start}
+.amoeba-v2 .detail thead th {font-size:12px;font-weight:600;color:var(--board-muted)}
+.amoeba-v2 .detail p {margin-top:8px;color:var(--board-muted);font-size:12px}
+.amoeba-v2 .section-head h2 {display:flex;align-items:center;gap:7px}
 @media(max-width:600px){.amoeba-v2 .mast{align-items:start}.amoeba-v2 .controls{gap:6px}}
 @media print {
   body:has(.amoeba-v2) :is(aside,button[aria-label="编辑看板"]) {display:none!important}
@@ -529,6 +602,7 @@ const overviewMetrics = [
   ["profit", "finance"],
   ["dis", "finance"],
 ] as const;
+const isOffer = (key: string) => /^dis[1-9]$/.test(key);
 
 function topicGroups(topic: Topic, data?: AmoebaOverview | null) {
   if (!data || topic === "core") return [];
@@ -594,8 +668,10 @@ function ChangePill({
   if (pct == null) return null;
   // Budget attainment reads against 100%; the other periods against zero.
   const gap = dim === "m" ? pct - 100 : pct;
-  const tone = neutral || Math.abs(gap) < 0.005 ? "flat" : gap > 0 ? "rise" : "fall";
-  const Arrow = tone === "rise" ? ArrowUpRight : tone === "fall" ? ArrowDownRight : Minus;
+  const tone =
+    neutral || Math.abs(gap) < 0.005 ? "flat" : gap > 0 ? "rise" : "fall";
+  const Arrow =
+    tone === "rise" ? ArrowUpRight : tone === "fall" ? ArrowDownRight : Minus;
   return (
     <span className={`change-pill ${tone}`}>
       <Arrow size={12} strokeWidth={2.4} aria-hidden />
@@ -606,14 +682,42 @@ function ChangePill({
 }
 
 /** Seven-day sparkline drawn as a soft area under a line in the card's tone. */
-function KpiSpark({ card }: { card: AmoebaMetricCard }) {
+const dayMs = 86_400_000;
+const formatDay = (day: number) => new Date(day).toISOString().slice(0, 10);
+
+function datedSpark(spark: AmoebaMetricCard["spark"]) {
+  return spark
+    .map(({ date, value }) => ({ date, day: Date.parse(date), value }))
+    .filter(({ day }) => Number.isFinite(day))
+    .sort((a, b) => a.day - b.day);
+}
+
+function KpiSpark({
+  card,
+  asof,
+}: {
+  card: AmoebaMetricCard;
+  asof: string | null;
+}) {
   const gradient = useId().replace(/:/g, "");
-  const points = card.spark.filter((point) => point.value != null);
-  if (points.length < 2) return <div className="kpi-spark" aria-hidden />;
+  const end = asof ? Date.parse(asof) : datedSpark(card.spark).at(-1)?.day;
+  const byDate = new Map(card.spark.map(({ date, value }) => [date, value]));
+  const points =
+    end !== undefined && Number.isFinite(end)
+      ? Array.from({ length: 7 }, (_, index) => {
+          const date = formatDay(end - (6 - index) * dayMs);
+          return { date, value: byDate.get(date) ?? null };
+        })
+      : [];
+  if (!points.some(({ value }) => value !== null))
+    return <div className="kpi-spark" aria-hidden />;
   return (
     <div className="kpi-spark" aria-hidden>
       <ResponsiveContainer width="100%" height="100%" minWidth={1}>
-        <AreaChart data={card.spark} margin={{ top: 3, right: 2, bottom: 1, left: 2 }}>
+        <AreaChart
+          data={points}
+          margin={{ top: 3, right: 2, bottom: 1, left: 2 }}
+        >
           <defs>
             <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="var(--tone)" stopOpacity={0.32} />
@@ -628,7 +732,7 @@ function KpiSpark({ card }: { card: AmoebaMetricCard }) {
             strokeWidth={1.8}
             fill={`url(#${gradient})`}
             connectNulls={false}
-            dot={false}
+            dot={{ r: 1.5, strokeWidth: 0, fill: "var(--tone)" }}
             isAnimationActive={false}
           />
         </AreaChart>
@@ -645,6 +749,20 @@ function DemoTag({ locale }: { locale: Locale }) {
   );
 }
 
+function ValueSource({
+  card,
+  dim,
+  locale,
+}: {
+  card: AmoebaMetricCard;
+  dim: AmoebaDim;
+  locale: Locale;
+}) {
+  if (isDemoCard(card)) return <DemoTag locale={locale} />;
+  if (card.dims[dim] == null) return null;
+  return <small className="caption">{labels[locale].reported}</small>;
+}
+
 function OperatingSummary({
   cards,
   data,
@@ -655,7 +773,10 @@ function OperatingSummary({
   locale: Locale;
 }) {
   const { dim } = data;
-  const reported = cards.filter((card) => card.dims[dim] != null);
+  // The summary is the reader's first sentence, so it only cites real figures.
+  const reported = cards.filter(
+    (card) => card.dims[dim] != null && !isDemoCard(card),
+  );
   const lead =
     reported.find((card) => card.metric_key === "profit") ?? reported[0];
   if (!lead) return <p>{labels[locale].noMetrics}</p>;
@@ -675,7 +796,10 @@ function OperatingSummary({
   const profits = grossSeries.map(([key]) => data.metrics[key]);
   let grossMix = "";
   if (
-    profits.every((card) => card?.dims[dim] != null && card.dims[dim]! >= 0)
+    profits.every(
+      (card) =>
+        card?.dims[dim] != null && card.dims[dim]! >= 0 && !isDemoCard(card),
+    )
   ) {
     const total = profits.reduce((sum, card) => sum + card.dims[dim]!, 0);
     if (total > 0) {
@@ -782,7 +906,9 @@ function Overview({
                 >
                   <span className="overview-kpi-name">
                     <MetricIcon card={card} size={15} />
-                    <span>{metricName(card, locale)}</span>
+                    <span className="kpi-label">
+                      {metricName(card, locale)}
+                    </span>
                     {isDemoCard(card) && <DemoTag locale={locale} />}
                     <ChevronRight size={13} aria-hidden />
                   </span>
@@ -796,12 +922,16 @@ function Overview({
                     locale={locale}
                     neutral={card.metric_key === "dis"}
                   />
-                  <KpiSpark card={card} />
+                  <KpiSpark card={card} asof={asof} />
                   {showRail && (
                     <span className="kpi-budget">
                       {t.budgetRail}
                       <span className="kpi-budget-rail" aria-hidden>
-                        <i style={{ width: `${Math.min(100, Math.max(0, budget))}%` }} />
+                        <i
+                          style={{
+                            width: `${Math.min(100, Math.max(0, budget))}%`,
+                          }}
+                        />
                       </span>
                       <b>{formatBudgetPct(budget)}</b>
                     </span>
@@ -838,39 +968,68 @@ function TrendPanel({
   cards,
   locale,
   headingId,
+  asof,
+  start,
 }: {
   cards: AmoebaMetricCard[];
   locale: Locale;
   headingId: string;
+  asof: string | null;
+  start: string | undefined;
 }) {
   const zh = locale === "zh";
   const [metricKey, setMetricKey] = useState("");
   const gradient = useId().replace(/:/g, "");
-  const plottable = cards.filter((card) => card.spark.some(({ value }) => value !== null));
+  const plottable = cards.filter((card) =>
+    card.spark.some(({ value }) => value !== null),
+  );
   const active =
-    cards.find((card) => card.metric_key === metricKey) ?? plottable[0] ?? cards[0];
-  const points = (active?.spark ?? [])
-    .map(({ date, value }) => ({ date, day: Date.parse(date), value }))
-    .filter(({ day }) => Number.isFinite(day))
-    .sort((a, b) => a.day - b.day);
+    cards.find((card) => card.metric_key === metricKey) ??
+    plottable[0] ??
+    cards[0];
+  const points = datedSpark(active?.spark ?? []);
   const observed = points.filter(({ value }) => value !== null);
-  const dayMs = 24 * 60 * 60 * 1000;
+  const firstDay = start ? Date.parse(start) : points[0]?.day;
+  const lastDay = asof ? Date.parse(asof) : points.at(-1)?.day;
+  const terminal = (day: number) => ({
+    day,
+    date: formatDay(day),
+    value: null,
+  });
+  const windowPoints =
+    firstDay !== undefined &&
+    lastDay !== undefined &&
+    Number.isFinite(firstDay) &&
+    Number.isFinite(lastDay)
+      ? [
+          ...(points[0] && firstDay < points[0].day
+            ? [terminal(firstDay)]
+            : []),
+          ...points,
+          ...(points.at(-1) && lastDay > points.at(-1)!.day
+            ? [terminal(lastDay)]
+            : []),
+        ]
+      : points;
   // Insert a blank day across gaps so the line breaks instead of bridging them.
-  const series = points.flatMap((point, index) => {
-    const previous = points[index - 1];
+  const series = windowPoints.flatMap((point, index) => {
+    const previous = windowPoints[index - 1];
     if (!previous || point.day - previous.day <= dayMs) return [point];
     const day = previous.day + dayMs;
-    return [{ day, date: new Date(day).toISOString().slice(0, 10), value: null }, point];
+    return [
+      { day, date: new Date(day).toISOString().slice(0, 10), value: null },
+      point,
+    ];
   });
   const mean = observed.length
     ? observed.reduce((sum, { value }) => sum + value!, 0) / observed.length
     : null;
-  const compact = new Intl.NumberFormat(locale, { notation: "compact", maximumSignificantDigits: 3 });
-  const formatDay = (day: number) => new Date(day).toISOString().slice(0, 10);
-  const firstDay = points[0]?.day;
-  const lastDay = points.at(-1)?.day;
+  const compact = new Intl.NumberFormat(locale, {
+    notation: "compact",
+    maximumSignificantDigits: 3,
+  });
   const unit = active?.format === "money" ? (zh ? "元" : "CNY") : active?.unit;
-  const latest = observed.at(-1)?.value ?? null;
+  const latest = observed.at(-1);
 
   return (
     <section
@@ -884,7 +1043,11 @@ function TrendPanel({
           {zh ? "近期经营走势" : "Recent Operating Trends"}
         </h2>
         {cards.length > 0 && (
-          <div className="trend-picker" role="group" aria-label={zh ? "指标" : "Metric"}>
+          <div
+            className="trend-picker"
+            role="group"
+            aria-label={zh ? "指标" : "Metric"}
+          >
             {cards.map((card) => (
               <button
                 key={card.metric_key}
@@ -902,17 +1065,33 @@ function TrendPanel({
       {active && observed.length > 0 ? (
         <>
           <div className="trend-meta">
-            <span>{zh ? "最近一日" : "Latest"}</span>
-            <b>{displayValue(latest, active, locale)}</b>
+            {latest && (
+              <>
+                <span>
+                  {zh ? "最近有值日" : "Latest available"} ·{" "}
+                  <time dateTime={latest.date}>{latest.date}</time>
+                </span>
+                <b>{displayValue(latest.value, active, locale)}</b>
+              </>
+            )}
             <span>
               {zh ? "日度" : "Daily"}
               {unit && ` · ${unit}`}
             </span>
             {isDemoCard(active) && <DemoTag locale={locale} />}
-            {firstDay !== undefined && lastDay !== undefined && (
-              <span className="trend-range">
-                {formatDay(firstDay)}
-                {firstDay !== lastDay && ` – ${formatDay(lastDay)}`}
+            {firstDay !== undefined &&
+              lastDay !== undefined &&
+              Number.isFinite(firstDay) &&
+              Number.isFinite(lastDay) && (
+                <span className="trend-range">
+                  {formatDay(firstDay)}
+                  {firstDay !== lastDay && ` – ${formatDay(lastDay)}`}
+                </span>
+              )}
+            {mean !== null && (
+              <span>
+                {zh ? "日均值" : "Daily mean"} ·{" "}
+                {displayValue(mean, active, locale)}
               </span>
             )}
           </div>
@@ -925,8 +1104,16 @@ function TrendPanel({
               >
                 <defs>
                   <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--tone)" stopOpacity={0.26} />
-                    <stop offset="100%" stopColor="var(--tone)" stopOpacity={0} />
+                    <stop
+                      offset="0%"
+                      stopColor="var(--tone)"
+                      stopOpacity={0.26}
+                    />
+                    <stop
+                      offset="100%"
+                      stopColor="var(--tone)"
+                      stopOpacity={0}
+                    />
                   </linearGradient>
                 </defs>
                 <CartesianGrid vertical={false} stroke="var(--board-line-2)" />
@@ -981,8 +1168,16 @@ function TrendPanel({
                   stroke="var(--tone)"
                   strokeWidth={2.2}
                   fill={`url(#${gradient})`}
-                  dot={observed.length <= 14 ? { r: 2.6, strokeWidth: 0, fill: "var(--tone)" } : false}
-                  activeDot={{ r: 4.5, strokeWidth: 2, stroke: "var(--board-card)" }}
+                  dot={{
+                    r: observed.length <= 14 ? 2.6 : 1.5,
+                    strokeWidth: 0,
+                    fill: "var(--tone)",
+                  }}
+                  activeDot={{
+                    r: 4.5,
+                    strokeWidth: 2,
+                    stroke: "var(--board-card)",
+                  }}
                   connectNulls={false}
                   isAnimationActive={false}
                 />
@@ -996,7 +1191,9 @@ function TrendPanel({
           )}
         </>
       ) : (
-        <p className="overview-chart-note">{zh ? "暂无趋势数据" : "No trend data"}</p>
+        <p className="overview-chart-note">
+          {zh ? "暂无趋势数据" : "No trend data"}
+        </p>
       )}
     </section>
   );
@@ -1012,8 +1209,10 @@ function OverviewCharts({
   cards: AmoebaMetricCard[];
 }) {
   const chartId = useId();
+  const { start } = useBoardPeriod();
   const zh = locale === "zh";
-  const currentValue = (card?: AmoebaMetricCard) => card?.dims[data.dim] ?? null;
+  const currentValue = (card?: AmoebaMetricCard) =>
+    card?.dims[data.dim] ?? null;
   const sales = salesSeries.map(([key, nameZh, nameEn]) => {
     const card = data.metrics[key];
     return {
@@ -1032,9 +1231,14 @@ function OverviewCharts({
       card,
     };
   });
-  const hasNegativeSales = sales.some(({ value }) => value !== null && value < 0);
+  const hasNegativeSales = sales.some(
+    ({ value }) => value !== null && value < 0,
+  );
   const missingSales = sales.some(({ value }) => value === null);
-  const salesTotal = sales.reduce((sum, row) => sum + Math.max(0, row.value ?? 0), 0);
+  const salesTotal = sales.reduce(
+    (sum, row) => sum + Math.max(0, row.value ?? 0),
+    0,
+  );
   const showShares = !missingSales && !hasNegativeSales && salesTotal > 0;
   const salesDemo = sales.some(({ card }) => isDemoCard(card));
   const kwh = data.metrics.kwh;
@@ -1045,7 +1249,9 @@ function OverviewCharts({
   const grossMax = Math.max(0, ...grossValues);
   const grossSpan = grossMax - grossMin || 1;
   const zero = (-grossMin / grossSpan) * 100;
-  const grossReported = gross.filter(({ value }) => value !== null);
+  const grossReported = gross.filter(
+    ({ value, card }) => value !== null && !isDemoCard(card),
+  );
   const grossTotal = grossReported.reduce((sum, { value }) => sum + value!, 0);
   const grossDemo = gross.some(({ card }) => isDemoCard(card));
   const totalCard = gross.find(({ card }) => card)?.card;
@@ -1053,7 +1259,10 @@ function OverviewCharts({
   return (
     <div className="overview-charts">
       <div className="overview-chart-pair">
-        <section className="overview-chart-panel" aria-labelledby={`${chartId}-sales`}>
+        <section
+          className="overview-chart-panel"
+          aria-labelledby={`${chartId}-sales`}
+        >
           <h2 id={`${chartId}-sales`}>
             <Layers size={15} aria-hidden />
             {zh ? "分类销量与新能源" : "Sales Mix and New Energy"}
@@ -1069,7 +1278,11 @@ function OverviewCharts({
                   }).format(salesTotal)}
             </b>
             <small>
-              {missingSales
+              {salesDemo
+                ? zh
+                  ? "含示例数据 · 吨"
+                  : "Includes example data · t"
+                : missingSales
                 ? zh
                   ? "已报销量 · 吨"
                   : "Reported sales · t"
@@ -1083,14 +1296,23 @@ function OverviewCharts({
               className="mix-bar"
               role="img"
               aria-label={sales
-                .map(({ label, value }) => `${label} ${((value! / salesTotal) * 100).toFixed(1)}%`)
+                .map(
+                  ({ label, value }) =>
+                    `${label} ${((value! / salesTotal) * 100).toFixed(1)}%`,
+                )
                 .join("，")}
             >
               {sales.map(({ key, value }) => {
                 const share = (value! / salesTotal) * 100;
                 if (share <= 0) return null;
                 return (
-                  <i key={key} style={{ ...toneStyle(toneOf(key)), flexGrow: value! }}>
+                  <i
+                    key={key}
+                    style={{
+                      ...toneStyle(toneOf(key)),
+                      flex: `${share} 1 0px`,
+                    }}
+                  >
                     {share >= 12 && `${share.toFixed(0)}%`}
                   </i>
                 );
@@ -1125,13 +1347,24 @@ function OverviewCharts({
           <p className="charging-strip" style={toneStyle("violet")}>
             <Zap size={16} aria-hidden />
             <span>
-              {charging ? metricName(charging, locale) : zh ? "充电量" : "Charging volume"}
+              {charging
+                ? metricName(charging, locale)
+                : zh
+                ? "充电量"
+                : "Charging volume"}
             </span>
             {charging && isDemoCard(charging) && <DemoTag locale={locale} />}
-            <b>{charging ? displayValue(currentValue(charging), charging, locale) : "—"}</b>
+            <b>
+              {charging
+                ? displayValue(currentValue(charging), charging, locale)
+                : "—"}
+            </b>
           </p>
         </section>
-        <section className="overview-chart-panel" aria-labelledby={`${chartId}-gross`}>
+        <section
+          className="overview-chart-panel"
+          aria-labelledby={`${chartId}-gross`}
+        >
           <h2 id={`${chartId}-gross`}>
             <Coins size={15} aria-hidden />
             {zh ? "效益类" : "Gross Profit by Category"}
@@ -1140,16 +1373,24 @@ function OverviewCharts({
           <dl className="gross-rows">
             {gross.map(({ key, label, value, card }) => {
               const loss = value !== null && value < 0;
-              const left = loss ? zero + (value! / grossSpan) * 100 : zero;
-              const width = value === null ? 0 : (Math.abs(value) / grossSpan) * 100;
+              const span =
+                value === null ? 0 : (Math.abs(value) / grossSpan) * 100;
+              const width = Math.min(span, loss ? zero : 100 - zero);
+              const left = loss ? zero - width : zero;
               return (
-                <div key={key} style={toneStyle(toneOf(key))}>
+                <div key={key}>
                   <dt>
                     {card && <MetricIcon card={card} size={14} />}
-                    <span>{label}</span>
+                    <span className="gross-label">{label}</span>
                   </dt>
                   <dd className={loss ? "is-loss" : undefined}>
                     {card ? displayValue(value, card, locale) : "—"}
+                    {card && isDemoCard(card) && (
+                      <>
+                        {" "}
+                        <DemoTag locale={locale} />
+                      </>
+                    )}
                   </dd>
                   <div className="gross-track" aria-hidden="true">
                     {grossMin < 0 && <u style={{ left: `${zero}%` }} />}
@@ -1164,16 +1405,279 @@ function OverviewCharts({
               );
             })}
           </dl>
-          {grossReported.length > 1 && totalCard && (
+          {grossReported.length > 0 && totalCard && (
             <p className="gross-foot">
-              <span>{zh ? "四项业务毛利合计" : "Total gross profit"}</span>
+              <span>
+                {grossReported.length === gross.length
+                  ? zh
+                    ? "四项业务毛利合计"
+                    : "Total gross profit"
+                  : zh
+                  ? "已报业务毛利小计"
+                  : "Reported gross profit subtotal"}
+              </span>
               <b>{displayValue(grossTotal, totalCard, locale)}</b>
+            </p>
+          )}
+          {grossReported.length === 0 && (
+            <p className="overview-chart-note">
+              {zh ? "暂无已报毛利数据。" : "No reported gross profit."}
             </p>
           )}
         </section>
       </div>
-      <TrendPanel cards={cards} locale={locale} headingId={`${chartId}-trend`} />
+      <TrendPanel
+        cards={cards}
+        locale={locale}
+        headingId={`${chartId}-trend`}
+        asof={data.asof}
+        start={
+          data.dim === "range"
+            ? start
+            : data.asof && Number.isFinite(Date.parse(data.asof))
+            ? formatDay(Date.parse(data.asof) - 6 * dayMs)
+            : undefined
+        }
+      />
     </div>
+  );
+}
+
+/**
+ * One topic section: a heading plus a card per metric, in the same visual
+ * language as the overview tiles. Replaces the V1 report group so the topic
+ * tabs and the overview read as one board.
+ */
+function TopicMetricGroup({
+  overview,
+  category,
+  keys,
+  locale,
+  selectedKey,
+  hint,
+  onOpen,
+}: {
+  overview: AmoebaOverview;
+  category: string;
+  keys: string[];
+  locale: Locale;
+  selectedKey?: string;
+  hint?: string;
+  onOpen: (key: string) => void;
+}) {
+  const t = labels[locale];
+  const { dim } = overview;
+  const cards = keys
+    .filter((key) => !isOffer(key))
+    .map((key) => overview.metrics[key])
+    .filter(Boolean);
+  if (!cards.length) return null;
+  return (
+    <section
+      className="topic-section"
+      aria-label={t.sections[category] ?? category}
+    >
+      <div className="topic-section-head">
+        <h2>
+          <SectionIcon category={category} size={15} />
+          {t.sections[category] ?? category}
+        </h2>
+        {hint && <span className="caption">{hint}</span>}
+      </div>
+      <div className="topic-grid" data-count={Math.min(cards.length, 4)}>
+        {cards.map((card) => {
+          const value = card.dims[dim];
+          const money = card.format === "money";
+          const number =
+            money && locale === "en"
+              ? displayValue(value, card, locale)
+              : formatMetricValue(value, card.format, "", locale);
+          const unit = money
+            ? locale === "zh"
+              ? "元"
+              : ""
+            : card.format === "percent"
+            ? ""
+            : card.unit;
+          const note = locale === "zh" ? card.note_zh : card.note_en;
+          return (
+            <button
+              type="button"
+              key={card.metric_key}
+              className="topic-card"
+              style={toneStyle(toneOf(card.metric_key))}
+              aria-pressed={
+                selectedKey === undefined
+                  ? undefined
+                  : selectedKey === card.metric_key
+              }
+              onClick={() => onOpen(card.metric_key)}
+            >
+              <span className="topic-card-name">
+                <MetricIcon card={card} size={15} />
+                <span className="topic-label">{metricName(card, locale)}</span>
+                {isDemoCard(card) && <DemoTag locale={locale} />}
+                <ChevronRight size={13} aria-hidden />
+              </span>
+              <strong className="topic-card-value">
+                {number}
+                {value != null && unit && <small>{unit}</small>}
+              </strong>
+              <span className="topic-card-foot">
+                <ChangePill
+                  card={card}
+                  dim={dim}
+                  locale={locale}
+                  neutral={card.category === "discount"}
+                />
+                {note && <span className="topic-card-note">{note}</span>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The nine discount offers as a table: past about seven classes a table reads
+ * better than more colours. Each row links to the metric; the share column
+ * carries a bar so the mix is visible without a second chart.
+ */
+function OfferTable({
+  overview,
+  keys,
+  locale,
+  selectedKey,
+  onOpen,
+}: {
+  overview: AmoebaOverview;
+  keys: string[];
+  locale: Locale;
+  selectedKey?: string;
+  onOpen: (key: string) => void;
+}) {
+  const t = labels[locale];
+  const { dim } = overview;
+  const rows = keys
+    .filter((key) => isOffer(key) && overview.metrics[key])
+    .map((key) => overview.metrics[key]);
+  if (!rows.length) return null;
+  const totalCard = overview.metrics.dis;
+  const total = totalCard?.dims[dim] ?? null;
+  const available = rows.flatMap((row) => {
+    const value = row.dims[dim];
+    return value == null ? [] : [{ value, example: isDemoCard(row) }];
+  });
+  const reported = available.filter(({ example }) => !example);
+  const sum = available.reduce((subtotal, { value }) => subtotal + value, 0);
+  const complete = available.length === 9;
+  const hasExamples =
+    available.some(({ example }) => example) || isDemoCard(totalCard);
+  const mismatch = complete && total !== null && Math.abs(total - sum) > 0.01;
+  const reconciled = complete && !mismatch && (!hasExamples || total !== null);
+  const basis =
+    reconciled && available.every(({ value }) => value >= 0)
+      ? total ?? sum
+      : null;
+  const exampleShares = hasExamples && basis !== null && basis > 0;
+  const subtotal = reconciled
+    ? sum
+    : reported.reduce((value, row) => value + row.value, 0);
+  const share = (card: AmoebaMetricCard) => {
+    const value = card.dims[dim];
+    if (value == null || basis == null || basis <= 0) return null;
+    return (value / basis) * 100;
+  };
+  const ordered = [...rows].sort(
+    (a, b) => (b.dims[dim] ?? -Infinity) - (a.dims[dim] ?? -Infinity),
+  );
+  return (
+    <table className="offer-table">
+      <caption>{t.discMix}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{t.offerItem}</th>
+          <th scope="col" className="offer-rule">
+            {t.offerRule}
+          </th>
+          <th scope="col" className="num">
+            {t[dim]}
+          </th>
+          <th scope="col" className="num">
+            {exampleShares ? t.offerExampleShare : t.offerShare}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {ordered.map((card) => {
+          const pct = share(card);
+          const note = locale === "zh" ? card.note_zh : card.note_en;
+          return (
+            <tr key={card.metric_key}>
+              <th scope="row">
+                <button
+                  type="button"
+                  aria-pressed={selectedKey === card.metric_key}
+                  onClick={() => onOpen(card.metric_key)}
+                >
+                  {metricName(card, locale)}{" "}
+                  <ValueSource card={card} dim={dim} locale={locale} />
+                </button>
+              </th>
+              <td className="offer-rule">{note}</td>
+              <td className="num">
+                {displayValue(card.dims[dim], card, locale)}
+              </td>
+              <td className="num">
+                {pct == null ? (
+                  "—"
+                ) : (
+                  <span className="offer-share">
+                    <span aria-hidden>
+                      <i
+                        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                      />
+                    </span>
+                    {pct.toFixed(1)}%
+                  </span>
+                )}
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+      {(reported.length > 0 || reconciled || !complete || mismatch) && (
+        <tfoot>
+          {(reported.length > 0 || reconciled) && (
+            <tr>
+              <th scope="row">
+                {reconciled
+                  ? hasExamples
+                    ? t.offerExampleTotal
+                    : t.offerTotal
+                  : t.offerReported}
+              </th>
+              <td className="offer-rule" />
+              <td className="num">
+                {displayValue(subtotal, totalCard ?? ordered[0], locale)}
+              </td>
+              <td className="num">
+                {basis != null && basis > 0 ? "100%" : "—"}
+              </td>
+            </tr>
+          )}
+          {(!complete || mismatch) && (
+            <tr>
+              <td className="offer-status" colSpan={4}>
+                {mismatch ? t.offerMismatch : t.offerIncomplete}
+              </td>
+            </tr>
+          )}
+        </tfoot>
+      )}
+    </table>
   );
 }
 
@@ -1343,7 +1847,7 @@ function ScopedBoard({
   hierarchyFailed: boolean;
 }) {
   const t = labels[locale];
-  const [drawer, setDrawer] = useState<string | null>(null);
+  const [drawerCard, setDrawer] = useState<AmoebaMetricCard | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const visibility = useBoardTree();
   const [selection, select] = useState<number | null>(null);
@@ -1483,10 +1987,28 @@ function ScopedBoard({
     setMetricPath([key]);
     focus.current?.scrollIntoView?.({ block: "start" });
   }
+  // Small sections (one or two cards each) fragment a topic into more headings
+  // than metrics. Fold them into one headline row; keep the sections that carry
+  // their own table or ranking, and the long operating list, on their own.
+  const standalone = new Set(["ops", "pay", "discount"]);
+  const headline = groups.filter((group) => !standalone.has(group.category));
+  const sections = [
+    ...(headline.length
+      ? [
+          {
+            category: headline.length === 1 ? headline[0].category : "core",
+            metric_keys: [
+              ...new Set(headline.flatMap((group) => group.metric_keys)),
+            ],
+          },
+        ]
+      : []),
+    ...groups.filter((group) => standalone.has(group.category)),
+  ];
   const reportGroup = (group: (typeof groups)[number]) =>
     data && (
       <div className="report-group" key={group.category}>
-        <ReportMetricGroup
+        <TopicMetricGroup
           overview={data}
           keys={group.metric_keys}
           category={group.category}
@@ -1506,28 +2028,20 @@ function ScopedBoard({
           />
         )}
         {group.category === "discount" && (
-          <MeterList
-            title={t.discMix}
-            reportedTotal={data.metrics.dis?.dims[dim] ?? null}
-            parts={group.metric_keys
-              .filter(
-                (k) =>
-                  /^dis[1-9]$/.test(k) && data.metrics[k]?.dims[dim] != null,
-              )
-              .map((k) => ({
-                key: k,
-                label: metricName(data.metrics[k], locale),
-                value: data.metrics[k].dims[dim]!,
-              }))}
-            format="money"
+          <OfferTable
+            overview={data}
+            keys={group.metric_keys}
             locale={locale}
+            selectedKey={card?.metric_key}
+            onOpen={inspectMetric}
           />
         )}
       </div>
     );
+  const demoDrawer = drawerCard && isDemoCard(drawerCard);
   const content = data && card && (
     <>
-      {groups.map(reportGroup)}
+      {sections.map(reportGroup)}
       <section className="metric-focus" ref={focus} aria-label={t.metric}>
         <div className="focus-head">
           <div className="metric-crumbs" role="group" aria-label={t.metricPath}>
@@ -1542,7 +2056,12 @@ function ScopedBoard({
                   <button
                     onClick={() => setMetricPath(trail.slice(0, index + 1))}
                   >
-                    {metricName(data.metrics[key], locale)}
+                    {metricName(data.metrics[key], locale)}{" "}
+                    <ValueSource
+                      card={data.metrics[key]}
+                      dim={dim}
+                      locale={locale}
+                    />
                   </button>
                 )}
               </span>
@@ -1551,11 +2070,9 @@ function ScopedBoard({
               {crumbs.at(-1)?.name ?? t.scope} · {t[dim]} ·{" "}
               {displayValue(card.dims[dim], card, locale)}
             </span>
+            <ValueSource card={card} dim={dim} locale={locale} />
           </div>
-          <button
-            className="focus-action"
-            onClick={() => setDrawer(card.metric_key)}
-          >
+          <button className="focus-action" onClick={() => setDrawer(card)}>
             {t.linkedDetail}
             <ChevronRight size={14} aria-hidden />
           </button>
@@ -1564,7 +2081,12 @@ function ScopedBoard({
           ([kind, keys]) => {
             const available = keys
               .map((key) => data.metrics[key])
-              .filter((child) => child && !trail.includes(child.metric_key));
+              .filter(
+                (child) =>
+                  child &&
+                  !trail.includes(child.metric_key) &&
+                  !isOffer(child.metric_key),
+              );
             if (!available.length) return null;
             const title = t[kind as keyof (typeof metricLinks)[string]];
             return (
@@ -1583,6 +2105,7 @@ function ScopedBoard({
                     <MetricIcon card={child} size={14} />
                     {metricName(child, locale)}
                     <b>{displayValue(child.dims[dim], child, locale)}</b>
+                    <ValueSource card={child} dim={dim} locale={locale} />
                     <ChevronRight size={12} aria-hidden />
                   </button>
                 ))}
@@ -1591,17 +2114,25 @@ function ScopedBoard({
           },
         )}
       </section>
-      {current?.level !== "station" && descendants.length > 0 && (
-        <RankLists
-          units={descendants}
-          level={current?.level}
-          card={card}
-          dim={dim}
-          values={data?.unit_values}
-          locale={locale}
-          onSelect={selectUnit}
-        />
-      )}
+      {current?.level !== "station" &&
+        descendants.length > 0 &&
+        // Ranking units on invented figures would mislead; say so instead.
+        (isDemoCard(card) ? (
+          <div className="section-head">
+            <h2>{t.ranks}</h2>
+            <span className="caption">{t.demoNoRank}</span>
+          </div>
+        ) : (
+          <RankLists
+            units={descendants}
+            level={current?.level}
+            card={card}
+            dim={dim}
+            values={data?.unit_values}
+            locale={locale}
+            onSelect={selectUnit}
+          />
+        ))}
       <div className="section-head">
         <h2>
           {dim === "range" ? t.rangeTrend : t.trend} ·{" "}
@@ -1905,14 +2436,33 @@ function ScopedBoard({
       >
         {t.leaveMessage}
       </Modal>
-      {drawer && (
+      {drawerCard && demoDrawer && (
+        <Modal
+          open
+          title={
+            <>
+              {metricName(drawerCard, locale)} <DemoTag locale={locale} />
+            </>
+          }
+          footer={null}
+          onCancel={() => setDrawer(null)}
+        >
+          <p>{t.demoNoRank}</p>
+          <TrendExplorer
+            cards={[drawerCard]}
+            locale={locale}
+            nameOf={(item) => metricName(item, locale)}
+          />
+        </Modal>
+      )}
+      {drawerCard && !demoDrawer && (
         <MetricDrawer
-          key={drawer}
-          metricKey={drawer}
+          key={drawerCard.metric_key}
+          metricKey={drawerCard.metric_key}
           dept={currentId}
           dim={dim}
           locale={locale}
-          overviewCard={data?.metrics[drawer]}
+          overviewCard={overview.data?.metrics[drawerCard.metric_key]}
           peerGroup={
             stationParent && {
               id: stationParent.department_id,

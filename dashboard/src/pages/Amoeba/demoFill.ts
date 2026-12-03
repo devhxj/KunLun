@@ -16,65 +16,41 @@ import type {
   AmoebaOverview,
 } from "../../api/modules/amoeba";
 
-/** Metric keys whose values are invented until the source supplies them. */
-const DEMO_METRIC_KEYS = new Set([
-  "cng",
-  "kwh",
-  "chgpergun",
-  "chgfee",
-  "chgguns",
-  "chgrev",
-  "profit",
-  "exp",
-  "tax",
-  "dis",
-  "gasgp",
-  "nggp",
-  "chggp",
-  "neogp",
-  "dis_gas",
-  "dis_die",
-  "dis_non",
-  "dis_onoff",
-  "pay",
-  "oilPay",
-  "nonPay",
-  "lossrate",
-  "guntimes",
-  "gunvol",
-  "eff",
-  "cardratio",
-  "conv",
-  "invdays",
-  "deadsku",
-  "tonnonoil",
-  "tonnonoilgp",
-  ...Array.from({ length: 9 }, (_, i) => `dis${i + 1}`),
-]);
+interface Shape {
+  /** Real or already-filled metric the value scales from. */
+  of?: string;
+  ratio?: number;
+  /** Fixed daily base for keys with no driver. */
+  base?: number;
+  swing?: number;
+  /** Sum of other metrics, mirroring a backend formula (ng = lng + cng). */
+  sum?: string[];
+  /** Ratios and stock levels do not accumulate over a longer period. */
+  level?: boolean;
+}
+
+/** Share of total discounts carried by each of the nine offers. */
+const OFFER_WEIGHTS = [28, 14, 12, 9, 11, 7, 5, 6, 8];
 
 /**
  * Per-key shape of the invented series, as a share of a driver metric so the
  * demo figures stay plausible against the real sales they sit beside.
- *
- * `of` names the real metric the value is derived from; `ratio` scales it.
- * Keys with no driver use `base` directly.
+ * Evaluate in this order so dependencies are ready regardless of API key order.
  */
-const SHAPES: Record<
-  string,
-  { of?: string; ratio?: number; base?: number; swing?: number }
-> = {
-  // new energy — CNG runs a fraction of LNG; charging is seeded flat
+const SHAPES: Record<string, Shape> = {
+  // new energy — CNG runs a fraction of LNG; ng follows the backend formula
   cng: { of: "lng", ratio: 0.42, swing: 0.3 },
+  ng: { sum: ["lng", "cng"] },
   kwh: { base: 18600, swing: 0.28 },
-  chgpergun: { base: 142, swing: 0.2 },
-  chgfee: { base: 0.42, swing: 0.1 },
-  chgguns: { base: 8 },
+  chgpergun: { base: 142, swing: 0.2, level: true },
+  chgfee: { base: 0.42, swing: 0.1, level: true },
+  chgguns: { base: 8, level: true },
   chgrev: { base: 7800, swing: 0.25 },
-  // gross profit lines — a margin on the real volume/revenue
+  // gross profit lines — a margin on the volume/revenue beside them
   gasgp: { of: "oil", ratio: 760, swing: 0.16 },
   nggp: { of: "ng", ratio: 540, swing: 0.2 },
   chggp: { of: "kwh", ratio: 0.21, swing: 0.24 },
-  neogp: { of: "ng", ratio: 540, swing: 0.2 },
+  neogp: { sum: ["nggp", "chggp"] },
   // cost and profit
   exp: { of: "rev", ratio: 0.21, swing: 0.1 },
   tax: { of: "rev", ratio: 0.06, swing: 0.1 },
@@ -89,17 +65,15 @@ const SHAPES: Record<
   pay: { of: "rev", ratio: 0.052, swing: 0.15 },
   oilPay: { of: "oil", ratio: 86, swing: 0.15 },
   nonPay: { of: "rev", ratio: 0.019, swing: 0.2 },
-  // operating ratios
-  lossrate: { base: 0.23, swing: 0.3 },
+  // operating ratios and stock levels
+  lossrate: { base: 0.23, swing: 0.3, level: true },
   guntimes: { base: 268, swing: 0.18 },
-  gunvol: { base: 1.68, swing: 0.15 },
-  eff: { base: 41.5, swing: 0.12 },
-  cardratio: { base: 58.2, swing: 0.12 },
-  conv: { base: 24.6, swing: 0.15 },
-  invdays: { base: 38.4, swing: 0.12 },
-  deadsku: { base: 42, swing: 0.3 },
-  tonnonoil: { of: "rev", ratio: 0 },
-  tonnonoilgp: { of: "nonoilgp", ratio: 0 },
+  gunvol: { base: 1.68, swing: 0.15, level: true },
+  eff: { base: 41.5, swing: 0.12, level: true },
+  cardratio: { base: 58.2, swing: 0.12, level: true },
+  conv: { base: 24.6, swing: 0.15, level: true },
+  invdays: { base: 38.4, swing: 0.12, level: true },
+  deadsku: { base: 42, swing: 0.3, level: true },
 };
 
 /** Deterministic 0..1 noise, so a given scope and date always fill the same. */
@@ -126,32 +100,51 @@ export function isDemoCard(
   return (card as Record<string, unknown>)[DEMO_FLAG] === true;
 }
 
-const PERIODS: AmoebaDim[] = ["d", "m", "y", "range"];
+const DAY_MS = 86400000;
 
-/** Period multipliers used when a demo key has no real driver to scale from. */
-const PERIOD_SCALE: Record<string, number> = { d: 1, m: 26, y: 310, range: 7 };
+/** Units that count discrete things, so a fractional example reads as wrong. */
+const COUNT_UNITS = new Set(["个", "次", "人", "把", "天"]);
+
+/** Day multipliers for flow metrics with no real driver to scale from. */
+function periodDays(
+  asof: Date,
+  overview: AmoebaOverview,
+): Record<AmoebaDim, number> {
+  const yearStart = Date.UTC(asof.getUTCFullYear(), 0, 1);
+  return {
+    d: 1,
+    m: asof.getUTCDate(),
+    y: 1 + (asof.getTime() - yearStart) / DAY_MS,
+    range: 1,
+    [overview.dim]: Math.max(1, overview.period_days),
+  };
+}
 
 function fillValue(
+  shape: Shape,
   key: string,
   period: AmoebaDim,
   metrics: Record<string, AmoebaMetricCard>,
   asof: string,
-  isRate: boolean,
+  days: number,
 ): number | null {
-  const shape = SHAPES[key];
-  if (!shape) return null;
+  if (shape.sum) {
+    const parts = shape.sum.map((part) => metrics[part]?.dims?.[period]);
+    let total = 0;
+    for (const value of parts) {
+      if (value == null) return null;
+      total += value;
+    }
+    return total;
+  }
   const seed = `${key}:${period}:${asof}`;
   if (shape.of) {
     const driver = metrics[shape.of]?.dims?.[period];
-    if (driver == null) return null;
-    const ratio = shape.ratio ?? 1;
-    if (!ratio) return null;
-    return driver * ratio * wobble(seed, shape.swing);
+    if (driver == null || shape.ratio == null) return null;
+    return driver * shape.ratio * wobble(seed, shape.swing);
   }
   if (shape.base == null) return null;
-  // Rates do not accumulate over a longer period; flow metrics do.
-  const scale = isRate ? 1 : PERIOD_SCALE[period] ?? 1;
-  return shape.base * scale * wobble(seed, shape.swing);
+  return shape.base * (shape.level ? 1 : days) * wobble(seed, shape.swing);
 }
 
 /** Budget attainment the source cannot compute yet, as a plausible percentage. */
@@ -159,80 +152,130 @@ function fillBudgetPct(key: string, asof: string): number {
   return 78 + noise(`budget:${key}:${asof}`) * 38;
 }
 
+/**
+ * A daily series around the card's daily value. Reuses the source's own dates
+ * (it returns the window with null values for unserved keys) so the example
+ * line covers exactly the period the board asked for.
+ */
 function fillSpark(
   card: AmoebaMetricCard,
-  value: number | null,
+  daily: number | null,
   asof: string,
+  windowDays: number,
 ): AmoebaMetricCard["spark"] {
-  if (value == null) return [];
-  const days = 7;
-  const end = Date.parse(asof);
-  if (!Number.isFinite(end)) return [];
-  return Array.from({ length: days }, (_, i) => {
-    const day = new Date(end - (days - 1 - i) * 86400000);
-    const date = day.toISOString().slice(0, 10);
-    return {
-      date,
-      value: value * wobble(`${card.metric_key}:spark:${date}`, 0.18),
-    };
-  });
+  if (daily == null) return [];
+  let dates = (card.spark ?? []).map(({ date }) => date);
+  if (!dates.length) {
+    const end = Date.parse(asof);
+    if (!Number.isFinite(end)) return [];
+    dates = Array.from({ length: windowDays }, (_, i) =>
+      new Date(end - (windowDays - 1 - i) * DAY_MS).toISOString().slice(0, 10),
+    );
+  }
+  return dates.map((date) => ({
+    date,
+    value: Number(
+      (daily * wobble(`${card.metric_key}:spark:${date}`, 0.18)).toFixed(2),
+    ),
+  }));
 }
+
+const anyReported = (card: AmoebaMetricCard) =>
+  Object.values(card.dims).some((value) => value != null);
+
+const hasRealSpark = (card: AmoebaMetricCard) =>
+  (card.spark ?? []).some(({ value }) => value != null);
 
 /**
  * Return an overview whose empty demo-only metrics carry invented figures.
  *
- * Cards the source already fills are returned untouched. Nothing is written
- * back to the API layer: this is display fill for an incomplete data source.
+ * A card the source reports for any period stays real (a partial real card
+ * keeps its gaps rather than mixing in examples). Nothing is written back to
+ * the API layer: this is display fill for an incomplete data source.
  */
 export function withDemoFill(overview: AmoebaOverview): AmoebaOverview {
-  const asof = overview.asof ?? "2026-01-01";
+  if (!overview.asof) return overview;
+  const asof: string = overview.asof;
+  const days = periodDays(new Date(asof), overview);
+  const periods: AmoebaDim[] =
+    overview.dim === "range" ? ["d", "m", "y", "range"] : ["d", "m", "y"];
   const metrics: Record<string, AmoebaMetricCard> = { ...overview.metrics };
-  // Two passes: seed the independent keys first so derived ones can scale off
-  // them (chggp needs kwh, neogp needs ng).
-  for (const pass of [0, 1]) {
-    for (const [key, card] of Object.entries(metrics)) {
-      if (!DEMO_METRIC_KEYS.has(key)) continue;
-      const shape = SHAPES[key];
-      if (!shape) continue;
-      // First pass fills the keys with no driver, second the derived ones.
-      if (pass === 0 ? Boolean(shape.of) : !shape.of) continue;
-      // A key the source already reports for the current period stays real.
-      if (card.dims?.[overview.dim] != null) continue;
-      const isRate =
-        card.format === "percent" ||
-        /rate|ratio|days|fee|pergun|vol|times/.test(key);
-      const dims = { ...card.dims };
-      let filled = false;
-      for (const period of PERIODS) {
-        if (dims[period] != null) continue;
-        const value = fillValue(key, period, metrics, asof, isRate);
-        if (value == null) continue;
-        dims[period] =
-          card.format === "money"
-            ? Math.round(value)
-            : Number(value.toFixed(2));
-        filled = true;
-      }
-      if (!filled) continue;
-      const comparisons = { ...(card.comparisons ?? {}) };
-      for (const period of PERIODS) {
-        if (comparisons[period] != null) continue;
-        comparisons[period] =
-          period === "m"
-            ? fillBudgetPct(key, asof)
-            : (noise(`delta:${key}:${period}:${asof}`) - 0.42) * 24;
-      }
-      const next: AmoebaMetricCard & { [DEMO_FLAG]?: boolean } = {
-        ...card,
-        dims,
-        comparisons,
-        spark: card.spark?.length
-          ? card.spark
-          : fillSpark(card, dims[overview.dim] ?? null, asof),
-      };
-      next[DEMO_FLAG] = true;
-      metrics[key] = next;
+  function install(
+    card: AmoebaMetricCard,
+    dims: AmoebaMetricCard["dims"],
+    level = false,
+  ) {
+    const shown = dims[overview.dim];
+    if (shown == null) return;
+    const key = card.metric_key;
+    const comparisons = { ...card.comparisons };
+    for (const period of periods) {
+      if (dims[period] == null || comparisons[period] != null) continue;
+      comparisons[period] =
+        period === "m"
+          ? fillBudgetPct(key, asof)
+          : (noise(`delta:${key}:${period}:${asof}`) - 0.42) * 24;
     }
+    const daily = dims.d ?? (level ? shown : shown / days[overview.dim]);
+    const example = {
+      ...card,
+      dims,
+      comparisons,
+      [DEMO_FLAG]: true,
+      spark: hasRealSpark(card)
+        ? card.spark
+        : fillSpark(
+            card,
+            daily,
+            asof,
+            overview.dim === "range" ? Math.min(days.range, 7) : 7,
+          ),
+    };
+    metrics[key] = example;
+  }
+  for (const [key, shape] of Object.entries(SHAPES)) {
+    const card = metrics[key];
+    if (!card || anyReported(card)) continue;
+    const dims = { ...card.dims };
+    for (const period of periods) {
+      const value = fillValue(shape, key, period, metrics, asof, days[period]);
+      if (value == null) continue;
+      dims[period] =
+        card.format === "money" || COUNT_UNITS.has(card.unit)
+          ? Math.round(value)
+          : Number(value.toFixed(2));
+    }
+    install(card, dims, shape.level);
+  }
+
+  const offers = OFFER_WEIGHTS.map((weight, index) => ({
+    card: overview.metrics[`dis${index + 1}`],
+    weight,
+  }));
+  const missing = offers.filter(({ card }) => card && !anyReported(card));
+  const allocated = missing.map((): AmoebaMetricCard["dims"] => ({}));
+  for (const period of periods) {
+    const total = metrics.dis?.dims[period];
+    if (total == null || total < 0 || !missing.length) continue;
+    // Reserve the share of disabled offers and of partially reported cards
+    // with no value for this period. Only allocate amounts for eligible cards.
+    const known = offers.filter(({ card }) => card?.dims[period] != null);
+    const balance = Math.round(
+      (total - known.reduce((sum, { card }) => sum + card.dims[period]!, 0)) *
+        100,
+    );
+    if (balance < 0) continue;
+    const weightLeft = 100 - known.reduce((sum, row) => sum + row.weight, 0);
+    let cumulative = 0;
+    for (const [index, row] of missing.entries()) {
+      const before = Math.round((balance * cumulative) / weightLeft);
+      cumulative += row.weight;
+      allocated[index][period] =
+        (Math.round((balance * cumulative) / weightLeft) - before) / 100;
+    }
+  }
+  for (const [index, { card }] of missing.entries()) {
+    install(card, { ...card.dims, ...allocated[index] });
   }
   return { ...overview, metrics };
 }

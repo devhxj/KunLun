@@ -142,20 +142,21 @@ class AmoebaBoardVersionRepo:
             ).fetchone()
         return BoardVersionRow.from_row(row) if row is not None else None
 
-    def sync_bundled_v2(
-        self, *, name: str, source: str, source_sha256: str, sdk_version: int
+    def sync_bundled(
+        self, *, family: str, name: str, source: str, source_sha256: str, sdk_version: int
     ) -> None:
-        """Keep the shipped V2 and transfer publication if it points at a retired V2."""
-        version_id = f"v2-{source_sha256[:24]}"
+        """Replace snapshots of one bundled family, carrying its publication and metadata."""
+        prefix = f"{family}-"
+        version_id = f"{prefix}{source_sha256[:24]}"
         with self._db.transaction() as conn:
             self._lock_active(conn)
             active_id = self._active_id(conn)
             previous = conn.execute(
                 "SELECT name, note, archived FROM amoeba_board_versions "
-                "WHERE created_by IS NULL AND board_version_id = 'v2-' || substr(source_sha256, 1, 24) "
+                "WHERE created_by IS NULL AND board_version_id = ? || substr(source_sha256, 1, 24) "
                 "ORDER BY CASE WHEN board_version_id = ? THEN 0 ELSE 1 END, created_at DESC, id DESC "
                 "LIMIT 1",
-                (active_id,),
+                (prefix, active_id),
             ).fetchone()
             conn.execute(
                 "INSERT INTO amoeba_board_versions "
@@ -174,9 +175,9 @@ class AmoebaBoardVersionRepo:
             )
             retired = conn.execute(
                 "DELETE FROM amoeba_board_versions WHERE created_by IS NULL "
-                "AND board_version_id = 'v2-' || substr(source_sha256, 1, 24) "
+                "AND board_version_id = ? || substr(source_sha256, 1, 24) "
                 "AND board_version_id <> ? RETURNING board_version_id",
-                (version_id,),
+                (prefix, version_id),
             ).fetchall()
             if any(row["board_version_id"] == active_id for row in retired):
                 conn.execute(

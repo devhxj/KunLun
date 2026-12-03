@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from octop.infra.amoeba import source
@@ -351,6 +352,7 @@ async def test_station_drill_keeps_parent_reporting_date_across_month_boundary(
     params = {"dept": ids["st1"], "dim": "m", "asof": root["asof"]}
     station = (await client.get(OVERVIEW, headers=admin, params=params)).json()
     assert station["asof"] == root["asof"]
+    assert station["latest_reported_date"] == "2026-10-31"
     assert station["metrics"]["gas"]["dims"] == {"d": None, "m": None, "y": 100.0}
     detail = (await client.get("/api/amoeba/metrics/gas", headers=admin, params=params)).json()
     assert detail["metric"]["dims"] == station["metrics"]["gas"]["dims"]
@@ -362,6 +364,58 @@ async def test_station_drill_keeps_parent_reporting_date_across_month_boundary(
         )
     ).json()
     assert [(row["department_id"], row["value"]) for row in peers["rows"]] == [(ids["st2"], 25.0)]
+
+
+async def test_overview_latest_reported_date_uses_scoped_finite_actuals(env, monkeypatch) -> None:
+    client, server, admin = env
+    ids, _ = await _seed_tree(server, monkeypatch)
+    await client.get(METRICS, headers=admin)
+    disabled = await client.patch(f"{METRICS}/die", headers=admin, json={"enabled": False})
+    assert disabled.status_code == 200
+    station, other = f"S{ids['st1']}", f"S{ids['st3']}"
+
+    def row(unit: str, day: str, key: str, value: Any) -> dict[str, Any]:
+        return {"unit_key": unit, "date": day, "metric_key": key, "value": value}
+
+    rows = [
+        row(station, "2020-11-10", "gas", 0),
+        row(station, "2020-11-08", "gas", 5),
+        row(other, "2020-11-20", "gas", 10),
+        row(station, "2020-11-21", "gas", 9),
+        row(station, "2020-11-19", "die", 80),
+        row(station, "2020-11-18", "oil", 8),  # derived locally
+        row(station, "2020-11-17", "gas", float("inf")),
+        row(station, "2020-11-16", "gas", False),
+        row(station, "2020-11-15", "gas", None),
+        row(station, "2020-11-14-invalid", "gas", 5),
+    ]
+    fetch = AsyncMock(
+        return_value={
+            "rows": rows,
+            "budgets": [
+                {"unit_key": station, "period": "2020-11", "metric_key": "oil", "value": 100}
+            ],
+            "asof": "2020-11-20",
+        }
+    )
+    monkeypatch.setattr(source, "fetch_board_data", fetch)
+    params = {"dept": ids["st1"], "dim": "d", "asof": "2020-11-20"}
+    result = await client.get(OVERVIEW, headers=admin, params=params)
+    assert result.status_code == 200
+    body = result.json()
+    assert (body["asof"], body["latest_reported_date"]) == ("2020-11-20", "2020-11-10")
+    assert body["metrics"]["gas"]["dims"]["d"] is None
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs["unit_keys"] == [station]
+    assert "die" not in fetch.await_args.kwargs["metric_keys"]
+
+    del rows[:2]  # only budget, invalid, out-of-scope or out-of-window data remain
+    empty = (await client.get(OVERVIEW, headers=admin, params=params)).json()
+    assert (empty["asof"], empty.get("latest_reported_date")) == ("2020-11-20", None)
+    AmoebaSourceSettingsStore.from_services(server.services).save(enabled=False, url="")
+    no_source = (await client.get(OVERVIEW, headers=admin, params=params)).json()
+    assert (no_source["asof"], no_source.get("latest_reported_date")) == (None, None)
+    assert fetch.await_count == 2
 
 
 async def test_custom_period_includes_endpoints_and_matches_detail_and_peer_ranking(
@@ -637,6 +691,7 @@ async def test_board_requeries_mcp_and_ignores_persisted_demo_values(env, monkey
     params = {"dept": ids["st1"], "dim": "m"}
     first = (await client.get(OVERVIEW, headers=auth, params=params)).json()
     assert first["asof"] == "2026-11-11"
+    assert first["latest_reported_date"] == "2026-11-11"
     assert first["metrics"]["oil"]["dims"]["m"] == 150.0
     assert first["metrics"]["oil"]["budget_value"] is None
     assert first["metrics"]["kwh"]["dims"]["m"] is None
@@ -678,6 +733,7 @@ async def test_amoeba_data_scope_from_department_binding(env, monkeypatch) -> No
     assert unbound_tree.json() == {"departments": [], "restricted": True}
     empty = await client.get(OVERVIEW, headers=member_auth)
     assert empty.json()["metrics"] == {}
+    assert empty.json().get("latest_reported_date") is None
 
     # Bind to the first amoeba. The tree shows only marked nodes inside its subtree.
     put = await client.put(

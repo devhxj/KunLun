@@ -440,7 +440,11 @@ async def get_hierarchy(
 @router.get(
     "/overview",
     summary="Board payload for one department scope",
-    description="Rolled-up KPI cards for the visible department scope, with an optional core-metric comparison of reporting units.",
+    description=(
+        "Rolled-up KPI cards for the visible department scope, with an optional core-metric "
+        "comparison of reporting units. `latest_reported_date` is the most recent day with "
+        "a scoped actual in the source query window through `asof`."
+    ),
 )
 async def get_overview(
     period: Annotated[ReportingPeriod, Depends(_reporting_period)],
@@ -475,6 +479,7 @@ async def get_overview(
         dim=dim,
         range_start=range_start,
     )
+    overview["latest_reported_date"] = data.latest_reported_date
     if include_comparison:
         overview["comparison"] = await _run(
             build_unit_comparison,

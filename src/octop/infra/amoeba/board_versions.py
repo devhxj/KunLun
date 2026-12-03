@@ -22,20 +22,24 @@ MAX_BOARD_NAME_LENGTH = 80
 MAX_BOARD_NOTE_LENGTH = 500
 
 
-def seed_four_level_board(repo: AmoebaBoardVersionRepo) -> None:
-    source_path = Path(__file__).with_name("BoardV2.tsx")
-    if not source_path.is_file():  # Editable checkout uses the dashboard source.
-        source_path = (
-            Path(__file__).resolve().parents[4] / "dashboard/src/pages/Amoeba/versions/BoardV2.tsx"
+def seed_bundled_boards(repo: AmoebaBoardVersionRepo) -> None:
+    for family, name in (("v2", "V2 · 四级经营看板（日期区间版）"), ("v3", "V3 · 经营驾驶舱")):
+        filename = f"Board{family.upper()}.tsx"
+        source_path = Path(__file__).with_name(filename)
+        if not source_path.is_file():  # Editable checkout uses the dashboard source.
+            source_path = (
+                Path(__file__).resolve().parents[4]
+                / "dashboard/src/pages/Amoeba/versions"
+                / filename
+            )
+        source = source_path.read_text(encoding="utf-8")
+        repo.sync_bundled(
+            family=family,
+            name=name,
+            source=source,
+            source_sha256=sha256(source.encode("utf-8")).hexdigest(),
+            sdk_version=BOARD_SDK_VERSION,
         )
-    source = source_path.read_text(encoding="utf-8")
-    digest = sha256(source.encode("utf-8")).hexdigest()
-    repo.sync_bundled_v2(
-        name="V2 · 四级经营看板（日期区间版）",
-        source=source,
-        source_sha256=digest,
-        sdk_version=BOARD_SDK_VERSION,
-    )
 
 
 def _encode_text(value: str, field: str) -> bytes:

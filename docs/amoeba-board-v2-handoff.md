@@ -9,10 +9,10 @@
 | 区块 | 展示内容与口径 |
 | --- | --- |
 | 运营小结 | 左侧标明日期或起止区间，右侧用一段话说明经营变化。优先报告利润总额；四项业务毛利齐全、均为非负且合计大于零时，补充贡献最大的一项及其占比。日、年和自定义区间突出可比经营指标中变动幅度最大的一项，月度突出预算达成率最低的一项。 |
-| 核心指标 | 按油品销量、加气销量、充电量、非油收入、利润总额、折扣总额排列。每张卡展示所选周期实绩及可用的对比值。点击油品销量进入油品专题，加气销量和充电量进入新能源，非油收入进入非油，利润和折扣进入财务。 |
-| 分类销量与新能源 | 环图比较汽油、柴油、LNG、CNG 四类销量，单位均为吨。四类数据完整且可计算时显示占比。缺项时标明已报销量，遇到负销量时展示分项数值。充电量按 kWh 单列。 |
-| 效益类 | 横条图比较油品、非油、天然气和充电毛利。各项共用零轴，负毛利画在零轴左侧。核心指标里的利润总额另有费用和税金口径。 |
-| 近期经营走势 | 每次展示一个核心指标的日度折线。切换指标时同步切换单位，日期空缺处断线。区间、机构、预算和单位排名等明细可进入对应专题查看。 |
+| 核心指标 | 按油品销量、加气销量、充电量、非油收入、利润总额、折扣总额排列。卡片展示当期数值、对比标签和最近七日迷你走势。可用的月预算达成率在月视图显示为标签，其他视图显示为细条。点击卡片进入对应专题。 |
+| 分类销量与新能源 | 分段占比条比较汽油、柴油、LNG、CNG 四类吨销量。四类都已给出、均非负且总量大于零时显示占比。缺项时显示各项可用数值。充电量按 kWh 单列。 |
+| 效益类 | 四类业务毛利共用零轴，正值以蓝条向右表示，负值以红条向左表示。数据缺项时使用小计口径。 |
+| 近期经营走势 | 每次展示一个核心指标的日度面积折线。均值按图中有数值的日期计算，包含真实零，缺失日期断线。切换指标时同步切换单位。 |
 
 日度对比上日，月度显示预算达成率，年度对比上年同期，自定义区间对比前一个等长区间。默认日期为服务器时区的昨天。历史月、年按完整自然周期统计，当期月、年累计到昨天。
 
@@ -29,11 +29,13 @@
 
 | 改动 | 文件与定位 |
 | --- | --- |
-| 小结、六项核心指标与图表 | [BoardV2.tsx](../dashboard/src/pages/Amoeba/versions/BoardV2.tsx) 中的 `OperatingSummary`、`overviewMetrics`、`Overview`、`OverviewCharts` |
+| 小结、六项核心指标卡与总览图表 | [BoardV2.tsx](../dashboard/src/pages/Amoeba/versions/BoardV2.tsx) 中的 `OperatingSummary`、`overviewMetrics`、`Overview`、`OverviewCharts`（分段占比条与零轴发散条）、`TrendPanel`（面积折线＋均值线）、`ChangePill`、`KpiSpark` |
+| 专题页签的指标卡、分节折叠与折扣表 | 同一文件的 `TopicMetricGroup`、`OfferTable`、`ScopedBoard` 里的 `sections` 折叠逻辑（核心/分类/效益合并为一行，运营/薪酬/折扣各自成段）|
+| 缺口径指标的示例占位 | [demoFill.ts](../dashboard/src/pages/Amoeba/demoFill.ts) 的 `withDemoFill`／`isDemoCard`。加气销量按 LNG 和 CNG 求和，九项折扣按权重分配剩余金额并按分对账。任一周期已有实绩（包括零）即保留整张原卡。示例标记展示在卡片和相应图表中，小结和分站排名只引用实绩。|
 | 标题、机构路径、静态页签和滚动容器 | 同一文件的 `ScopedBoard` 和 `.shared-content`。共享 HTML 由 [SharedBoardPreview.tsx](../dashboard/src/components/StaticBoard/SharedBoardPreview.tsx) 加载。 |
 | 日期范围和组织选择 | [BoardPeriod.tsx](../dashboard/src/pages/Amoeba/BoardPeriod.tsx) 和 [OrganizationPicker.tsx](../dashboard/src/pages/Amoeba/OrganizationPicker.tsx) |
 | 版本加载与交付 | [BoardHost.tsx](../dashboard/src/pages/Amoeba/versions/BoardHost.tsx) 加载选定版本。[board_versions.py](../src/octop/infra/amoeba/board_versions.py) 在服务启动时同步随包预置的 V2。部署和版本选择见[版本机制说明](amoeba-board-versions.md)。 |
-| 回归用例 | [BoardV2.test.tsx](../dashboard/src/pages/Amoeba/versions/BoardV2.test.tsx) 覆盖总览顺序、周期口径、指标跳转、机构下钻，以及静态页签收起控件和返回后的恢复。 |
+| 回归用例 | [BoardV2.test.tsx](../dashboard/src/pages/Amoeba/versions/BoardV2.test.tsx) 覆盖总览顺序、周期口径、指标跳转、机构下钻、折扣表与员工薪酬、示例占位不进小结，以及静态页签收起控件和返回后的恢复。[demoFill.test.ts](../dashboard/src/pages/Amoeba/demoFill.test.ts) 覆盖填充、不改入参、计数取整与确定性。 |
 
 ## 登录后的验收步骤
 
@@ -44,7 +46,8 @@
 
 ## 已有验证记录
 
-- 在 `dashboard/` 运行 `npm run build` 和 `npm test -- src/pages/Amoeba --silent`，生产构建通过，8 个测试文件共 63 项通过，其中 V2 页面用例 10 项。
+- `make build-frontend` 已完成依赖安装、TypeScript 检查及生产构建，看板回归 `npm test -- src/pages/Amoeba --silent` 共 9 个文件、82 项通过。独立复查另行重跑示例填充和 V2 页面用例，29 项全部通过。
 - 浏览器预览使用模拟经营数据和仓库内的非油 HTML。已检查桌面 1440 像素与移动端 390 像素布局。桌面滚轮测试中，iframe 内滚动了 420 像素，外层页面和内容容器的滚动位置均为 0。
-- 后端 Ruff 和 mypy 通过。Windows 非实时全量测试首次为 5,800 通过、257 跳过、15 失败。15 项均在两个依赖 Bash 的打包测试模块中，将 Git Bash 放到 PATH 首位后，这两个模块重跑为 16 通过、52 跳过。
+- Windows 使用 Git Bash 运行 `make all PYTEST_JOBS=4`。Ruff、mypy 和格式检查通过，非实时测试 5,815 项通过、257 项跳过。
+- 已实际构建 wheel，核对包内 V2 源码与工作树逐字节一致，包内前端入口脚本与本机 8088 的响应也一致。使用包内代码在独立数据库连续初始化两次，仅生成一条预置 V2。
 - 目标账号登录后的实际页签、机构权限及业务数据，按上面的四步复核。浏览器预览和自动化用例使用各自的测试数据。
