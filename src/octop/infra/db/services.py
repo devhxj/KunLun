@@ -15,6 +15,7 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.amoeba import AmoebaRepo
 from octop.infra.db.repos.amoeba_board_versions import AmoebaBoardVersionRepo
+from octop.infra.db.repos.amoeba_design import AmoebaDesignRepo
 from octop.infra.db.repos.amoeba_source import AmoebaSourceRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.auth_challenges import AuthChallengeRepo
@@ -97,6 +98,7 @@ class RepoBundle:
     amoeba_repo: AmoebaRepo
     amoeba_source_repo: AmoebaSourceRepo
     amoeba_board_version_repo: AmoebaBoardVersionRepo
+    amoeba_design_repo: AmoebaDesignRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -142,6 +144,7 @@ class RepoBundle:
             amoeba_repo=AmoebaRepo(db),
             amoeba_source_repo=AmoebaSourceRepo(db),
             amoeba_board_version_repo=AmoebaBoardVersionRepo(db),
+            amoeba_design_repo=AmoebaDesignRepo(db),
         )
 
 
@@ -282,6 +285,10 @@ class SharedServices:
     @property
     def control_file_repo(self) -> ControlFileRepo:
         return self.repos.control_file_repo
+
+    @property
+    def amoeba_design_repo(self) -> AmoebaDesignRepo:
+        return self.repos.amoeba_design_repo
 
     def avatars(self, kind: str) -> Any:
         from octop.infra.users.profile_avatar import AvatarNamespace

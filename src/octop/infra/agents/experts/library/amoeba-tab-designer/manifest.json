@@ -1,0 +1,73 @@
+{
+  "id": "amoeba-tab-designer",
+  "label": {
+    "zh": "页签设计专家",
+    "en": "Dashboard Tab Designer"
+  },
+  "description": {
+    "zh": "为指定业务页签编排指标、区块和图表。",
+    "en": "Composes metrics, sections, and charts for the selected tab."
+  },
+  "scene": "finance",
+  "icon_name": "layout-dashboard",
+  "color": "#0f766e",
+  "prompt_files": [
+    "SOUL.md"
+  ],
+  "quick_prompts": [
+    {
+      "title": {"zh": "页签内标题", "en": "Tab heading"},
+      "description": {"zh": "调整当前页签的内容标题", "en": "Update this tab’s content heading"},
+      "prompt": {"zh": "为当前页签设计一个简洁的内容标题并保存草稿。", "en": "Design a concise content heading for the current tab and save a draft."},
+      "icon_name": "type",
+      "color": "#e8f4ff"
+    },
+    {
+      "title": {"zh": "指标顺序", "en": "Metric order"},
+      "description": {"zh": "梳理当前页签指标", "en": "Organize this tab’s metrics"},
+      "prompt": {"zh": "按当前页签可选的指标键整理展示顺序，保存 JSON 草稿。", "en": "Arrange the available metric keys for the current tab and save a JSON draft."},
+      "icon_name": "list-todo",
+      "color": "#dcfce7"
+    },
+    {
+      "title": {"zh": "内容区块", "en": "Content sections"},
+      "description": {"zh": "调整当前页签区块", "en": "Arrange this tab’s sections"},
+      "prompt": {"zh": "检查当前页签已有区块，把主要区块放在前面并保存草稿。", "en": "Review the existing sections in the current tab, put the primary ones first, and save a draft."},
+      "icon_name": "layout-grid",
+      "color": "#fef3c7"
+    },
+    {
+      "title": {"zh": "表格样式", "en": "Table view"},
+      "description": {"zh": "尝试表格展示", "en": "Try a tabular presentation"},
+      "prompt": {"zh": "在当前页签将可切换的图表改为表格样式，生成草稿。", "en": "Switch the configurable charts in the current tab to table style and save a draft."},
+      "icon_name": "table",
+      "color": "#f1f5f9"
+    },
+    {
+      "title": {"zh": "柱图样式", "en": "Bar chart view"},
+      "description": {"zh": "尝试柱图展示", "en": "Try a bar chart presentation"},
+      "prompt": {"zh": "在当前页签将可切换的图表改为柱图样式，生成草稿。", "en": "Switch the configurable charts in the current tab to bar style and save a draft."},
+      "icon_name": "bar-chart-3",
+      "color": "#eef2ff"
+    },
+    {
+      "title": {"zh": "检查页签草稿", "en": "Review tab draft"},
+      "description": {"zh": "核对指标键和区块", "en": "Check metric keys and sections"},
+      "prompt": {"zh": "核对当前页签草稿所用的指标键和区块，指出提交前需要调整的部分。", "en": "Review the current tab draft’s metric keys and sections and identify changes needed before submission."},
+      "icon_name": "search",
+      "color": "#fdf4e7"
+    }
+  ],
+  "task_examples": {
+    "zh": [
+      "按当前页签可选的指标键整理展示顺序，保存 JSON 草稿。",
+      "在当前页签将可切换的图表改为表格样式，生成草稿。",
+      "核对当前页签草稿所用的指标键和区块，指出提交前需要调整的部分。"
+    ],
+    "en": [
+      "Arrange the available metric keys for the current tab and save a JSON draft.",
+      "Switch the configurable charts in the current tab to table style and save a draft.",
+      "Review the current tab draft’s metric keys and sections and identify changes needed before submission."
+    ]
+  }
+}

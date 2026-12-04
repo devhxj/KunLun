@@ -24,6 +24,7 @@ interface UseChatSendParams {
   embedded?: {
     onThreadChange: (id: string | null) => void;
     prepareSend?: (threadId: string, text: string) => Promise<string>;
+    designDraftId?: string;
     onSendError: (error: unknown, text: string) => void;
     onPreparing: (value: boolean) => void;
   };
@@ -55,6 +56,7 @@ interface UseChatSendParams {
     conversationMode?: "ask" | "plan" | "craft" | null,
     hitlPolicy?: HitlSessionPolicy | null,
     sessionMode?: string | null,
+    designDraftId?: string,
   ) => void;
   createSession: () => { session: Session; resolvedId: Promise<string> };
   /** Called when auto-recording starts successfully from a pending message. */
@@ -170,6 +172,7 @@ export function useChatSend({
           mode,
           policy,
           sessionMode,
+          embedded?.designDraftId,
         );
       };
 

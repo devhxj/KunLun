@@ -684,9 +684,13 @@ async def publish_agent_expert(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Snapshot an owned agent workspace into a globally installable expert template."""
+    from octop.infra.agents.experts.amoeba_design import design_expert_target  # noqa: PLC0415
+
     source = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
     if not user_owns_agent(source, user):
         raise OctopError(ErrorCode.FORBIDDEN, "agent not owned by user")
+    if design_expert_target(source):
+        raise OctopError(ErrorCode.FORBIDDEN, "dashboard design experts are private")
     assert server.app_runtime is not None
     assert server.services is not None
     workspace = server.app_runtime.agent_registry.workspace_for_agent(agent_id)
@@ -846,7 +850,9 @@ async def list_experts(
     catalog = server.expert_catalog
     if catalog is None:
         return []
-    return [_summary_dict(s) for s in catalog.list_summaries()]
+    from octop.infra.agents.experts.amoeba_design import DESIGN_TEMPLATES  # noqa: PLC0415
+
+    return [_summary_dict(s) for s in catalog.list_summaries() if s.id not in DESIGN_TEMPLATES]
 
 
 @router.get(

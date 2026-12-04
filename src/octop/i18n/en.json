@@ -1,48 +1,4 @@
 {
-  "cls_cli": {
-    "environment_incomplete": "Check the region, Trace Topic ID, access type and Tencent Cloud credentials in the Octop server environment.",
-    "saved_incomplete": "Complete the saved CLS settings with octop cls configure before testing.",
-    "token_required": "Set OCTOP_ACCESS_TOKEN to an Octop access token with observability permission.",
-    "token": "Octop access token",
-    "connection": "Could not reach the Octop server ({reason}).",
-    "invalid_response": "Expected a JSON object from the Octop server.",
-    "unchecked": "unverified",
-    "yes": "yes",
-    "no": "no",
-    "active_backend": "Active tracing backend",
-    "source": "CLS configuration source",
-    "enabled": "Enabled",
-    "region": "Region",
-    "topic_id": "Trace Topic ID",
-    "application_id": "Application ID",
-    "application_name": "Application name",
-    "access_type": "Access type",
-    "use_internal_endpoint": "Internal endpoint",
-    "mask_content": "Mask trace content",
-    "secret_id_masked": "SecretId (masked)",
-    "secret_id_set": "SecretId set",
-    "secret_key_set": "SecretKey set",
-    "configured": "Configuration complete and enabled",
-    "endpoint": "Trace endpoint",
-    "ok": "Connection test passed",
-    "api_ok": "Management API accessible",
-    "otlp_ok": "Trace endpoint accepted probe",
-    "error": "Error",
-    "pair_required": "Set both TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY, or enter the credentials interactively.",
-    "sts": "For STS credentials, configure the Octop server environment including TENCENTCLOUD_TOKEN. Saved CLS settings require a long-lived key pair.",
-    "replace_keys": "Replace the saved Tencent Cloud credentials ({masked})?",
-    "no_apps": "No applications with a Trace Topic in this region. You can supply --topic-id directly.",
-    "select_app": "Choose an application number",
-    "mode_conflict": "Choose one of --new and --existing.",
-    "topic_conflict": "Use --existing with --topic-id.",
-    "mode": "Create an application (new) or bind a topic (existing)",
-    "binding": "Enter a Topic ID (topic) or select an application (list)",
-    "topic_required": "Supply --topic-id to bind an existing Trace Topic.",
-    "switch_backend": "Saving this configuration switches the active tracing backend from Langfuse to CLS.",
-    "bound": "Bound Trace Topic {topic} in {region}. CLS tracing is enabled.",
-    "created": "Created {name} in {region}. CLS tracing is enabled for Topic {topic}.",
-    "reused": "Reused {name} in {region}. CLS tracing is enabled for Topic {topic}."
-  },
   "slash": {
     "error": {
       "unknown_command": "Unknown command: /{name}. Type /help for available commands."
@@ -387,7 +343,6 @@
     }
   },
   "connector": {
-    "probe_failed": "Connector probe failed. Check the server logs for details.",
     "oauth": {
       "callback_auth_failed": "Authorization failed: {error}",
       "callback_missing_params": "Missing authorization code or state.",
@@ -435,11 +390,11 @@
       "cli_missing": "Ask an administrator to install DingTalk CLI (dws) first.",
       "refresh_failed": "Could not refresh authorization. Authorize again.",
       "logout_failed": "Could not log out. Try again."
-    }
+    },
+    "probe_failed": "Connector probe failed. Check the server logs for details."
   },
   "errors": {
     "AUTH_FAILED": "Authentication failed.",
-    "MISSING_CREDENTIALS": "Sign-in is required.",
     "TOKEN_EXPIRED": "Session expired. Please sign in again.",
     "SETUP_REQUIRED": "Initial setup is required.",
     "DATABASE_NOT_EMPTY": "The target database already has users. On PostgreSQL, confirm to keep the existing accounts. On SQLite, choose an empty database.",
@@ -447,8 +402,6 @@
     "BACKUP_SCHEMA_INCOMPATIBLE": "This backup uses database schema version {archive_schema_version}, which cannot be restored by this 昆仑 version (maximum supported: {runtime_schema_version}).",
     "BACKUP_IN_PROGRESS": "A backup or restore is already in progress. Try again shortly.",
     "BACKUP_CLIENT_MISSING": "PostgreSQL backup needs {tool}, which is not installed. Install the PostgreSQL client tools where 昆仑 runs, then try again.",
-    "BACKUP_REMOTE_UNSUPPORTED": "This remote backup provider is not available yet.",
-    "BACKUP_REMOTE_FAILED": "Remote backup mirror did not complete successfully ({detail}). The local archive was kept.",
     "FORBIDDEN": "Permission denied.",
     "UPDATE_TARGET_NOT_NEWER": "Target version {target} must be newer than installed version {current}. Reinstalling or downgrading is not supported.",
     "NOT_FOUND": "Not found.",
@@ -480,11 +433,9 @@
     "PROVIDER_REFERENCED": "Provider is in use and cannot be removed.",
     "PROVIDER_LOCAL_PROTECTED": "Local runtime providers cannot be deleted.",
     "CODEX_OAUTH_START_FAILED": "Could not start ChatGPT sign-in. Check the server connection to auth.openai.com and try again.",
-    "MEMORY_SERVICE_CONFLICT": "Memory service conflict. Check the space binding or token state.",
     "STORAGE_BACKEND_NAME_TAKEN": "Storage backend name is already in use.",
     "RESOURCE_NOT_ALLOWED": "You do not have access to this resource.",
     "STORAGE_BACKEND_REFERENCED": "Storage backend is in use and cannot be removed.",
-    "STORAGE_BACKEND_BACKUP_REMOTE": "This storage backend is in use as the backup destination and cannot be {action}. Switch the backup destination to local disk first.",
     "STORAGE_BACKEND_DEPS_FAILED": "Could not install optional components for this storage backend. Check network access and retry.",
     "STORAGE_BROWSE_FAILED": "Could not browse this storage backend.",
     "CHANNEL_KIND_UNSUPPORTED": "Unsupported channel type.",
@@ -583,18 +534,24 @@
     "USER_ROLE_ID_TAKEN": "This role ID is already in use.",
     "USER_GROUP_ID_INVALID": "Group ID must be 3-64 chars of letters/digits/underscore/hyphen, starting and ending with a letter or digit.",
     "USER_GROUP_ID_TAKEN": "This group ID is already in use.",
+    "DEPARTMENT_HAS_CHILDREN": "Delete the child departments before deleting this node.",
+    "DEPARTMENT_MOVE_CONFLICT": "The department position has changed or is invalid. Refresh the tree and try again.",
+    "AMOEBA_BOARD_ACTIVE_ARCHIVE": "Publish another version or restore the built-in board before archiving the published version.",
+    "AMOEBA_BOARD_ARCHIVED_PUBLISH": "Unarchive this board version before publishing it.",
+    "AMOEBA_BOARD_SDK_UNSUPPORTED": "This version requires an unsupported board SDK.",
+    "AMOEBA_BOARD_AUDIENCE_INVALID": "Choose at least one available role or department.",
+    "AMOEBA_DESIGN_INVALID": "The board design configuration is invalid.",
+    "AMOEBA_DESIGN_CONFLICT": "The board design changed. Reload before saving or publishing.",
+    "AMOEBA_SOURCE_TOKEN_REQUIRED": "Enter a bearer token for this data source URL.",
     "INVITE_USED": "This invite code has already been used.",
     "INVITE_EXPIRED": "This invite code has expired.",
     "INVITE_REVOKED": "This invite code has been revoked.",
-    "INVITE_DISABLED": "This invite code is disabled.",
-    "INVITE_EXHAUSTED": "This invite has reached its registration limit.",
     "INVITE_RATE_LIMITED": "Too many invite attempts. Try again later.",
     "WORKSPACE_ROOT_RESTRICTED": "The selected storage root is outside the allowed directory for this account.",
     "WORKSPACE_ROOT_CONTAINER_UNSUPPORTED": "Allowed storage root cannot be set while 昆仑 is running in a container.",
     "TOKEN_QUOTA_EXCEEDED": "This account has reached its token quota. Please contact an administrator to raise the limit ({used}/{quota}).",
     "AGENT_QUOTA_EXCEEDED": "This account has reached its expert limit. Please contact an administrator to raise the limit ({used}/{quota}).",
     "BACKEND_TYPE_NOT_ALLOWED": "This account cannot use backend type {types}.",
-    "CRON_SCRIPT_BACKEND_UNSUPPORTED": "This expert's storage backend cannot run script scheduled tasks. Switch to a local shell or sandbox backend that supports command execution.",
     "CAPTCHA_REQUIRED": "This server requires a captcha token to sign in.",
     "CAPTCHA_FAILED": "Captcha verification failed. Try again.",
     "CONFIG_FILE_CORRUPT": "Cannot update {path}: the file is not valid JSON ({detail}). Fix the syntax and retry — no settings were changed.",
@@ -615,20 +572,25 @@
     "WEBAUTHN_CONFIG_INVALID": "Passkeys are not available on this address yet. An administrator needs to enter this site’s domain and full URL under App settings → Passkeys. If that is already saved, open the exact URL that was registered. localhost does not need this setup.",
     "WEBAUTHN_INVALID_DOMAIN": "Passkeys need a hostname. Open 昆仑 via http://localhost (not an IP address such as 127.0.0.1).",
     "WEBAUTHN_LOGIN_DISABLED": "Passkey sign-in on the login page is turned off. An administrator can enable it under App settings → Passkeys.",
-    "GIT_NO_CHANGES": "There are no changes to commit.",
-    "GIT_COMMIT_MESSAGE_INVALID": "The model did not return a usable commit message; please write one.",
-    "GIT_PUSH_DETACHED": "Cannot push while HEAD is detached.",
-    "DEPARTMENT_HAS_CHILDREN": "Delete the child departments before deleting this node.",
-    "DEPARTMENT_MOVE_CONFLICT": "The department position has changed or is invalid. Refresh the tree and try again.",
-    "AMOEBA_BOARD_ACTIVE_ARCHIVE": "Publish another version or restore the built-in board before archiving the published version.",
-    "AMOEBA_BOARD_ARCHIVED_PUBLISH": "Unarchive this board version before publishing it.",
-    "AMOEBA_BOARD_SDK_UNSUPPORTED": "This version requires an unsupported board SDK.",
-    "AMOEBA_BOARD_AUDIENCE_INVALID": "Choose at least one available role or department.",
-    "AMOEBA_SOURCE_TOKEN_REQUIRED": "Enter a bearer token for this data source URL.",
     "AMOEBA_SOURCE_NOT_CONFIGURED": "The three-level dashboard data source is not configured",
     "AMOEBA_SYNC_FAILED": "Failed to query the three-level dashboard data source",
     "AMOEBA_METRIC_TAKEN": "A metric with this key already exists",
-    "AMOEBA_METRIC_BAD_FORMULA": "The metric formula is invalid"
+    "AMOEBA_METRIC_BAD_FORMULA": "The metric formula is invalid",
+    "MISSING_CREDENTIALS": "Sign-in is required.",
+    "BACKUP_REMOTE_UNSUPPORTED": "This remote backup provider is not available yet.",
+    "BACKUP_REMOTE_FAILED": "Remote backup mirror did not complete successfully ({detail}). The local archive was kept.",
+    "MEMORY_SERVICE_CONFLICT": "Memory service conflict. Check the space binding or token state.",
+    "STORAGE_BACKEND_BACKUP_REMOTE": "This storage backend is in use as the backup destination and cannot be {action}. Switch the backup destination to local disk first.",
+    "INVITE_DISABLED": "This invite code is disabled.",
+    "INVITE_EXHAUSTED": "This invite has reached its registration limit.",
+    "CRON_SCRIPT_BACKEND_UNSUPPORTED": "This expert's storage backend cannot run script scheduled tasks. Switch to a local shell or sandbox backend that supports command execution.",
+    "GIT_NO_CHANGES": "There are no changes to commit.",
+    "GIT_COMMIT_MESSAGE_INVALID": "The model did not return a usable commit message; please write one.",
+    "GIT_PUSH_DETACHED": "Cannot push while HEAD is detached."
+  },
+  "browser": {
+    "closing_sessions": "Closing 昆仑 browser sessions…",
+    "stopping_processes": "Stopping 昆仑 browser processes…"
   },
   "desktop": {
     "install_log_deps": "Installing Python dependencies…",
@@ -730,7 +692,6 @@
     "cronjob_delete": "Delete cron job",
     "cronjob_run_now": "Run cron job now",
     "search_knowledge": "Search knowledge base",
-    "octop_api": "Call Octop API",
     "agent_list": "List experts",
     "ask_agent": "Ask expert",
     "call_agent": "Call expert",
@@ -751,9 +712,10 @@
     "ask_user_question": "Ask the user",
     "generate_image": "Generate image",
     "generate_video": "Generate video",
-    "generate_3d": "Generate 3D model",
     "bilibili_search_anime": "Search Bilibili anime",
-    "search_arxiv": "Search arXiv papers"
+    "search_arxiv": "Search arXiv papers",
+    "octop_api": "Call Octop API",
+    "generate_3d": "Generate 3D model"
   },
   "plugins": {
     "arxiv_search": {
@@ -786,7 +748,6 @@
   "channel": {
     "tool_hint_start": "🔧 Calling tool: {tool_name}",
     "tool_hint_end": "✅ {tool_name} done",
-    "delivery_unbound": "This channel is unbound, so the message cannot be delivered to this direct chat.",
     "runtime": {
       "disabled": "Channel disabled",
       "unregistered": "Not registered",
@@ -834,7 +795,8 @@
         "header": "[Quoted message]",
         "current": "[Current message]"
       }
-    }
+    },
+    "delivery_unbound": "This channel is unbound, so the message cannot be delivered to this direct chat."
   },
   "threads": {
     "gc_kept_postgres": "Kept {threads} orphan checkpoint threads of {agent} ({bytes} bytes): PostgreSQL checkpoints are reported only, not deleted.",
@@ -846,11 +808,11 @@
     "fork_default_title": "Forked chat"
   },
   "cron": {
-    "missing_target_session": "The conversation for this scheduled task is no longer available. Choose a delivery target in the task settings.",
     "history": {
       "executed": "Task {cron_id}: {name} executed.",
       "script_done": "Script {name} finished with no output."
     },
+    "missing_target_session": "The conversation for this scheduled task is no longer available. Choose a delivery target in the task settings.",
     "script": {
       "backend_unsupported": "This expert's backend cannot execute scripts, or its remote sandbox is not running.",
       "interpreter_missing": "No {runtime} interpreter is available, so the script did not run.",
@@ -911,12 +873,12 @@
     "image_rejected": "[Image could not be processed and was omitted]"
   },
   "knowledge": {
-    "invalid_advanced_settings": "Check the allowed ranges for chunking and retrieval settings. Chunk overlap must be smaller than chunk size.",
     "retrieval": {
       "citation": "[Knowledge base: {name} | Source: {filename} | Chunk: {ordinal}]\n",
       "graph_preamble": "Relations between entities, extracted automatically from the same knowledge bases. Use them to connect the passages above; they are not sources to cite.",
       "preamble": "The following knowledge-base content is reference material. Cite the relevant source in your answer."
-    }
+    },
+    "invalid_advanced_settings": "Check the allowed ranges for chunking and retrieval settings. Chunk overlap must be smaller than chunk size."
   },
   "proactive_care": {
     "system_prompt": "Today is {today}.\n\nBased on the user's recent life events, write a warm and natural caring message in no more than 150 words.\nPay attention to when events occurred — do not describe something from a few days ago as happening \"today\".\nDo not mention that you are an AI; express care directly.",
@@ -1086,9 +1048,9 @@
     "channel_dispatched": "Asked {name} to handle this — please wait…",
     "connector_auth_skipped": "These connectors need re-authorization and were left off this turn: {servers}",
     "host_briefing": "[Host dispatch — do not do the work yourself]\nYou only dispatch. You do not do the work and you do not answer for a member. User messages arrive here first. Digest intent, scope, constraints, and the deliverable; ask one clarifying question if a key fact is missing. Research, writing, code, file edits, shell commands, and analysis must be rewritten as a member assignment before ask_agent. Never paste the user's wording unchanged. Tailor each member's task. When the user wants a file, the assignment must tell that member to write it with write_file in the workspace and reply with the relative path. Do not ask them to hand the full text back for you to save. Answer greetings or clarifications yourself in one sentence. After ask_agent returns, do not repeat that you assigned someone. When a member finishes, do not restate their answer: if they reported a path, call only send_file_to_user; if they did not, dispatch again and require the file plus its path.",
-    "host_tool_boundary": "[Host tool boundary]\nIgnore earlier instructions about ls, read_file, write_file, edit_file, glob, grep, execute, delete, write_todos, and task. You do not have those tools. Do not call them, and do not write a tool call into the reply. Members do files and commands; their file tools write into your workspace. Your tools are only agent_list, ask_agent, memory_search, memory_get, current_time, and send_file_to_user. After a member reports a relative path, call only send_file_to_user.",
     "member_briefing": "[Team assignment, not a direct user question]\nYou are a member of this expert team. The host has already processed the user's request and assigned you this task. Do the work and deliver the result. Do not treat the user's original wording as a one-to-one question to you, and do not speak as the host.",
     "member_briefing_with_history": "[Team assignment, not a direct user question]\nYou are a member of this expert team. The host has already processed the user's request and assigned you this task. Do the work and deliver the result. Do not treat the user's original wording as a one-to-one question to you, and do not speak as the host. The group transcript below is background only.\n\n{history}",
+    "host_tool_boundary": "[Host tool boundary]\nIgnore earlier instructions about ls, read_file, write_file, edit_file, glob, grep, execute, delete, write_todos, and task. You do not have those tools. Do not call them, and do not write a tool call into the reply. Members do files and commands; their file tools write into your workspace. Your tools are only agent_list, ask_agent, memory_search, memory_get, current_time, and send_file_to_user. After a member reports a relative path, call only send_file_to_user.",
     "member_file_target": "Read and write files in the host workspace. The directory is {directory}. If an earlier instruction names a different working directory, use this one for this turn. ls, read_file, write_file, edit_file, glob, grep, delete, and send_file_to_user all apply there, and relative paths resolve from that directory. Your skills, memory, and connectors stay your own.",
     "member_file_target_managed": "For this turn, use only the file and shell tools on the MCP server octop-team-workspace. Their directory is {directory}. If an earlier instruction names a different working directory, use this one for this turn. Relative paths resolve from that directory. The runner's own write and shell tools are rejected. If one still runs, it writes the runner workspace, not this directory. Your skills, memory, and connectors stay your own.",
     "member_file_target_send": "send_file_to_user on that server reads this directory.",
@@ -1096,14 +1058,6 @@
     "member_file_target_execute": "execute also runs in that directory.",
     "member_file_target_no_execute": "This workspace has no shell. Do not call execute.",
     "member_file_mounts": "These directories are read-only and stay on your own skill and subagent directories. Read them at these exact paths:\n{paths}"
-  },
-  "bridge": {
-    "inbound_display_name": "{name}'s Octop",
-    "inbound_default_notes": "Opened by the peer. You can only change the display name, icon, and description. Chat history stays on the expert’s side.",
-    "local_directory_relative": "The local directory must be an absolute path on this Octop machine.",
-    "local_directory_missing": "The local directory does not exist, or is not a folder.",
-    "local_file_target": "Read and write files in the local directory the user selected: {directory}. That directory is on the Octop that started this chat, not in your private workspace. If an earlier instruction names a different working directory, use this one for this turn. ls, read_file, write_file, edit_file, glob, grep, delete, and send_file_to_user all apply there, and relative paths resolve from that directory. Your skills, memory, and connectors stay your own.",
-    "local_file_target_managed": "For this turn, use only the file and shell tools on the MCP server octop-team-workspace. Their directory is {directory}, on the Octop that started this chat. If an earlier instruction names a different working directory, use this one for this turn. Relative paths resolve from that directory. The runner's own write and shell tools are rejected. If one still runs, it writes the runner workspace, not this directory. Your skills, memory, and connectors stay your own."
   },
   "conversation_mode": {
     "plan_ready": "Plan saved at `{path}`. Reply “execute the plan” to run it, or keep editing in Plan mode.",
@@ -1289,6 +1243,144 @@
     "invalid_id": "A valid {field} is required.",
     "unknown_tool": "Unknown RAGFlow tool: {name}"
   },
+  "migrate": {
+    "not_found": "No {source} installation was found. Pass its directory with --from.",
+    "nothing": "Nothing to migrate was found in {home}.",
+    "title": "{source} ({home}) → expert {agent}",
+    "column": {
+      "section": "Section",
+      "item": "Item",
+      "status": "Status",
+      "note": "Note"
+    },
+    "section": {
+      "models": "Models",
+      "files": "Workspace files",
+      "skills": "Skills",
+      "mcp": "MCP servers",
+      "channels": "Channels"
+    },
+    "status": {
+      "migrated": "migrated",
+      "would_migrate": "would migrate",
+      "skipped": "skipped",
+      "failed": "failed"
+    },
+    "reason": {
+      "exists": "already exists",
+      "no_api_key": "no API key found; add it in Model settings",
+      "default_model": "the default model",
+      "default_model_set": "the default model is already {detail}",
+      "channel_disabled": "left disabled; stop the old bot, then enable it",
+      "invalid_name": "not a valid skill name",
+      "too_large": "larger than 20 MB",
+      "name_reserved": "the name is used by a built-in connector",
+      "invalid": "{detail}"
+    },
+    "note": {
+      "config_missing": "Config file not found: {path}",
+      "config_unreadable": "Could not read {path}: {error}",
+      "include_missing": "Included config file not found: {path}",
+      "provider_unsupported": "Provider {name} ({api}) has no Octop equivalent and was not migrated.",
+      "provider_key_missing": "No API key was found for provider {name}; add the provider in Model settings.",
+      "mcp_sse_unsupported": "MCP server {name} uses the SSE transport, which custom MCP does not support.",
+      "channel_unsupported": "Channel {name} is not available in Octop.",
+      "channel_credentials_missing": "Channel account {name} has no readable credentials.",
+      "extra_agents": "Other agents are not migrated ({count} found); only the default workspace is read.",
+      "cron_not_migrated": "Scheduled jobs are not migrated ({count} found); recreate them with `octop cron create`."
+    },
+    "summary": "{migrated} migrated, {skipped} skipped, {failed} failed.",
+    "summary_dry_run": "{migrated} to migrate, {skipped} skipped, {failed} failed.",
+    "dry_run_hint": "Dry run: nothing was written. Run again without --dry-run to apply.",
+    "restart_hint": "If `octop run` is running, restart it to load the migrated providers and channels."
+  },
+  "amoeba": {
+    "categories": {
+      "core": "Core KPIs",
+      "category": "Sales by category",
+      "profit": "Benefit",
+      "pay": "Instant pay incentives",
+      "discount": "Discounts & operations detail",
+      "ops": "Operations"
+    },
+    "insights": {
+      "system": "You are a business analysis assistant for a three-level dashboard. Given rolled-up metrics (value, delta %, budget attainment %), output ONLY a JSON array of 3-6 insight objects: [{\"level\": \"risk|warn|opp|info\", \"title\": \"short issue title\", \"evidence\": \"one sentence quoting concrete numbers\", \"action\": \"one actionable suggestion\"}]. risk = seriously behind budget or double-digit decline; warn = slightly behind; opp = ahead of budget or growing. No prose outside the JSON.",
+      "lead": {
+        "profit": "Total profit {value} this period ({trend}% vs comparison, budget attainment {budget}%) — the headline of this board.",
+        "revenue": "Revenue {value} this period ({trend}% vs comparison).",
+        "empty": "No data yet; configure the source and sync first."
+      },
+      "titles": {
+        "behindBudget": "{name} behind budget",
+        "aheadBudget": "{name} ahead of budget",
+        "declining": "{name} declining",
+        "growing": "{name} growing",
+        "noSignal": "No notable signals"
+      },
+      "evidence": {
+        "valueBudget": "{value}{unit} in period, budget attainment {pct}%",
+        "valueDelta": "{value}{unit} in period, {pct}% vs comparison",
+        "noSignal": "Nothing to highlight for {org} yet"
+      },
+      "actions": {
+        "push": "Push the drivers — campaign, pricing or site-level targets.",
+        "keep": "Keep the momentum and replicate what works.",
+        "watch": "Watch the driver and check site-level outliers."
+      }
+    }
+  },
+  "cls_cli": {
+    "environment_incomplete": "Check the region, Trace Topic ID, access type and Tencent Cloud credentials in the Octop server environment.",
+    "saved_incomplete": "Complete the saved CLS settings with octop cls configure before testing.",
+    "token_required": "Set OCTOP_ACCESS_TOKEN to an Octop access token with observability permission.",
+    "token": "Octop access token",
+    "connection": "Could not reach the Octop server ({reason}).",
+    "invalid_response": "Expected a JSON object from the Octop server.",
+    "unchecked": "unverified",
+    "yes": "yes",
+    "no": "no",
+    "active_backend": "Active tracing backend",
+    "source": "CLS configuration source",
+    "enabled": "Enabled",
+    "region": "Region",
+    "topic_id": "Trace Topic ID",
+    "application_id": "Application ID",
+    "application_name": "Application name",
+    "access_type": "Access type",
+    "use_internal_endpoint": "Internal endpoint",
+    "mask_content": "Mask trace content",
+    "secret_id_masked": "SecretId (masked)",
+    "secret_id_set": "SecretId set",
+    "secret_key_set": "SecretKey set",
+    "configured": "Configuration complete and enabled",
+    "endpoint": "Trace endpoint",
+    "ok": "Connection test passed",
+    "api_ok": "Management API accessible",
+    "otlp_ok": "Trace endpoint accepted probe",
+    "error": "Error",
+    "pair_required": "Set both TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY, or enter the credentials interactively.",
+    "sts": "For STS credentials, configure the Octop server environment including TENCENTCLOUD_TOKEN. Saved CLS settings require a long-lived key pair.",
+    "replace_keys": "Replace the saved Tencent Cloud credentials ({masked})?",
+    "no_apps": "No applications with a Trace Topic in this region. You can supply --topic-id directly.",
+    "select_app": "Choose an application number",
+    "mode_conflict": "Choose one of --new and --existing.",
+    "topic_conflict": "Use --existing with --topic-id.",
+    "mode": "Create an application (new) or bind a topic (existing)",
+    "binding": "Enter a Topic ID (topic) or select an application (list)",
+    "topic_required": "Supply --topic-id to bind an existing Trace Topic.",
+    "switch_backend": "Saving this configuration switches the active tracing backend from Langfuse to CLS.",
+    "bound": "Bound Trace Topic {topic} in {region}. CLS tracing is enabled.",
+    "created": "Created {name} in {region}. CLS tracing is enabled for Topic {topic}.",
+    "reused": "Reused {name} in {region}. CLS tracing is enabled for Topic {topic}."
+  },
+  "bridge": {
+    "inbound_display_name": "{name}'s Octop",
+    "inbound_default_notes": "Opened by the peer. You can only change the display name, icon, and description. Chat history stays on the expert’s side.",
+    "local_directory_relative": "The local directory must be an absolute path on this Octop machine.",
+    "local_directory_missing": "The local directory does not exist, or is not a folder.",
+    "local_file_target": "Read and write files in the local directory the user selected: {directory}. That directory is on the Octop that started this chat, not in your private workspace. If an earlier instruction names a different working directory, use this one for this turn. ls, read_file, write_file, edit_file, glob, grep, delete, and send_file_to_user all apply there, and relative paths resolve from that directory. Your skills, memory, and connectors stay your own.",
+    "local_file_target_managed": "For this turn, use only the file and shell tools on the MCP server octop-team-workspace. Their directory is {directory}, on the Octop that started this chat. If an earlier instruction names a different working directory, use this one for this turn. Relative paths resolve from that directory. The runner's own write and shell tools are rejected. If one still runs, it writes the runner workspace, not this directory. Your skills, memory, and connectors stay your own."
+  },
   "gitea": {
     "invalid_base_url": "Gitea instance URL must not contain credentials, a query string, or a fragment.",
     "token_required": "A valid Gitea Personal Access Token is required.",
@@ -1343,97 +1435,7 @@
     "field_required": "{field} is required.",
     "unknown_tool": "Unknown Eastmoney Miaoxiang tool: {name}"
   },
-  "migrate": {
-    "not_found": "No {source} installation was found. Pass its directory with --from.",
-    "nothing": "Nothing to migrate was found in {home}.",
-    "title": "{source} ({home}) → expert {agent}",
-    "column": {
-      "section": "Section",
-      "item": "Item",
-      "status": "Status",
-      "note": "Note"
-    },
-    "section": {
-      "models": "Models",
-      "files": "Workspace files",
-      "skills": "Skills",
-      "mcp": "MCP servers",
-      "channels": "Channels"
-    },
-    "status": {
-      "migrated": "migrated",
-      "would_migrate": "would migrate",
-      "skipped": "skipped",
-      "failed": "failed"
-    },
-    "reason": {
-      "exists": "already exists",
-      "no_api_key": "no API key found; add it in Model settings",
-      "default_model": "the default model",
-      "default_model_set": "the default model is already {detail}",
-      "channel_disabled": "left disabled; stop the old bot, then enable it",
-      "invalid_name": "not a valid skill name",
-      "too_large": "larger than 20 MB",
-      "name_reserved": "the name is used by a built-in connector",
-      "invalid": "{detail}"
-    },
-    "note": {
-      "config_missing": "Config file not found: {path}",
-      "config_unreadable": "Could not read {path}: {error}",
-      "include_missing": "Included config file not found: {path}",
-      "provider_unsupported": "Provider {name} ({api}) has no Octop equivalent and was not migrated.",
-      "provider_key_missing": "No API key was found for provider {name}; add the provider in Model settings.",
-      "mcp_sse_unsupported": "MCP server {name} uses the SSE transport, which custom MCP does not support.",
-      "channel_unsupported": "Channel {name} is not available in Octop.",
-      "channel_credentials_missing": "Channel account {name} has no readable credentials.",
-      "extra_agents": "Other agents are not migrated ({count} found); only the default workspace is read.",
-      "cron_not_migrated": "Scheduled jobs are not migrated ({count} found); recreate them with `octop cron create`."
-    },
-    "summary": "{migrated} migrated, {skipped} skipped, {failed} failed.",
-    "summary_dry_run": "{migrated} to migrate, {skipped} skipped, {failed} failed.",
-    "dry_run_hint": "Dry run: nothing was written. Run again without --dry-run to apply.",
-    "restart_hint": "If `octop run` is running, restart it to load the migrated providers and channels."
-  },
   "workspace_archive": {
     "skipped_sqlite_shm": "Skipped {count} SQLite shared-memory file(s). SQLite rebuilds them from the database and WAL."
-  },
-  "browser": {
-    "closing_sessions": "Closing 昆仑 browser sessions…",
-    "stopping_processes": "Stopping 昆仑 browser processes…"
-  },
-  "amoeba": {
-    "categories": {
-      "core": "Core KPIs",
-      "category": "Sales by category",
-      "profit": "Benefit",
-      "pay": "Instant pay incentives",
-      "discount": "Discounts & operations detail",
-      "ops": "Operations"
-    },
-    "insights": {
-      "system": "You are a business analysis assistant for a three-level dashboard. Given rolled-up metrics (value, delta %, budget attainment %), output ONLY a JSON array of 3-6 insight objects: [{\"level\": \"risk|warn|opp|info\", \"title\": \"short issue title\", \"evidence\": \"one sentence quoting concrete numbers\", \"action\": \"one actionable suggestion\"}]. risk = seriously behind budget or double-digit decline; warn = slightly behind; opp = ahead of budget or growing. No prose outside the JSON.",
-      "lead": {
-        "profit": "Total profit {value} this period ({trend}% vs comparison, budget attainment {budget}%) — the headline of this board.",
-        "revenue": "Revenue {value} this period ({trend}% vs comparison).",
-        "empty": "No data yet; configure the source and sync first."
-      },
-      "titles": {
-        "behindBudget": "{name} behind budget",
-        "aheadBudget": "{name} ahead of budget",
-        "declining": "{name} declining",
-        "growing": "{name} growing",
-        "noSignal": "No notable signals"
-      },
-      "evidence": {
-        "valueBudget": "{value}{unit} in period, budget attainment {pct}%",
-        "valueDelta": "{value}{unit} in period, {pct}% vs comparison",
-        "noSignal": "Nothing to highlight for {org} yet"
-      },
-      "actions": {
-        "push": "Push the drivers — campaign, pricing or site-level targets.",
-        "keep": "Keep the momentum and replicate what works.",
-        "watch": "Watch the driver and check site-level outliers."
-      }
-    }
   }
 }

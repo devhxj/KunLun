@@ -1,4 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { Button, Dropdown, Modal } from "antd";
 import {
   Area,
@@ -104,6 +112,8 @@ const labels = {
     retry: "重试",
     failed: "数据加载失败",
     shared: "其他业务看板",
+    noPublishedContent: "暂无已发布内容",
+    noEnabledTabs: "暂无可用业务页签",
     metricPath: "指标路径",
     parts: "指标构成",
     drivers: "相关经营指标",
@@ -191,6 +201,8 @@ const labels = {
     retry: "Retry",
     failed: "Could not load data",
     shared: "Other business dashboards",
+    noPublishedContent: "No published content",
+    noEnabledTabs: "No enabled business tabs",
     metricPath: "Metric path",
     parts: "Components",
     drivers: "Related operating metrics",
@@ -283,6 +295,14 @@ const styles = `
 .amoeba-v3 .shared-content {display:flex;flex-direction:column;overflow:hidden;padding:0}
 .amoeba-v3 .shared-content > [role=tabpanel] {display:flex;flex:1;flex-direction:column;min-height:0;min-width:0}
 .amoeba-v3 .shared-content iframe {flex:1;min-height:0;width:100%;height:100%;box-sizing:border-box}
+.amoeba-v3 .static-board-title,.amoeba-v3 .design-tab-heading {padding:0 1px 10px}
+.amoeba-v3[data-header-style=tinted] .mast {background:linear-gradient(110deg,var(--board-brand-soft),var(--board-card) 75%);border-color:var(--board-brand-line)}
+.amoeba-v3[data-density=compact] :is(.mast,.topic-workspace-panel,.overview-lead,.metric-pair) {padding-block:8px}
+.amoeba-v3[data-density=compact] :is(.overview,.topic-workspace,.overview-charts) {gap:8px}
+.amoeba-v3[data-composed=true] .topic-strip .more-boards {padding:0;min-width:34px}
+.amoeba-v3[data-composed=true] .topic-strip [aria-selected=true] {background:linear-gradient(125deg,color-mix(in srgb,var(--board-brand) 75%,#742900),var(--board-brand))}
+.amoeba-v3 div.overview-kpi {cursor:default}
+.amoeba-v3 div.overview-kpi:hover .kpi-label {color:inherit;text-decoration:none}
 .amoeba-v3 .report-date-note {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:0 1px 8px;padding:7px 12px;background:var(--board-soft);border:1px solid var(--board-line);border-radius:8px;font-size:13px;color:var(--board-ink-2)}
 .amoeba-v3 .report-date-note button {border:0;background:transparent;color:var(--board-brand);font:inherit;font-weight:600;cursor:pointer;padding:2px 0}
 .amoeba-v3 .overview {display:grid;gap:14px;padding:2px 1px 0}
@@ -546,6 +566,7 @@ const styles = `
 .amoeba-v3 .path button:hover {text-decoration:underline;color:var(--board-brand)}
 .amoeba-v3 time,.amoeba-v3 .caption,.amoeba-v3 .empty {color:var(--board-muted)}
 .amoeba-v3 .topics {position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"jump strip pager more";align-items:center;gap:8px;min-width:0;padding:6px 9px 8px;margin:7px 0 11px;background:var(--board-card);border:1px solid var(--board-line);border-radius:11px;overflow:hidden}
+.amoeba-v3 .topics[hidden] {display:none}
 .amoeba-v3 .topic-jump {grid-area:jump;display:flex;align-items:center;gap:9px;min-width:0;min-height:36px;max-width:clamp(155px,23cqw,240px);padding:0 11px;border:1px solid var(--board-brand-line);border-radius:999px;background:linear-gradient(135deg,var(--board-brand-soft),var(--board-card) 82%);color:var(--board-brand);font:inherit;font-weight:700;cursor:pointer}
 .amoeba-v3 .topic-jump:hover,.amoeba-v3 .topic-jump[aria-expanded=true] {border-color:var(--board-brand)}
 .amoeba-v3 .topic-jump > span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
@@ -672,6 +693,60 @@ function comparison(card: AmoebaMetricCard, dim: AmoebaDim) {
 const topics = ["core", "oil", "nonoil", "energy", "finance", "pay"] as const;
 type Topic = (typeof topics)[number];
 
+interface V3TabConfig {
+  template: string;
+  heading?: string;
+  metrics?: string[];
+  blocks?: string[];
+  chartStyle?: string;
+}
+
+export interface V3BoardDesign {
+  frame?: {
+    title?: string;
+    accent?: string;
+    density?: string;
+    headerStyle?: string;
+  };
+  tabs: {
+    id: string;
+    name: string;
+    enabled: boolean;
+    config?: V3TabConfig | null;
+  }[];
+  tabId: string | null;
+  onTabChange: (id: string) => void;
+  staticId?: string | null;
+  onStaticChange?: (id: string | null) => void;
+  onMetricsChange?: (metrics: Record<string, AmoebaMetricCard>) => void;
+}
+
+const defaultOverviewBlocks = ["summary", "kpis", "sales", "gross", "trend"];
+const defaultTopicBlocks = [
+  "kpis",
+  "gross",
+  "trend",
+  "details",
+  "discounts",
+  "ranks",
+  "drilldown",
+  "station",
+];
+
+function templateTopic(template: string | undefined): Topic | undefined {
+  return topics.find((topic) => topic === template);
+}
+
+function renderBlocks(blocks: string[], content: Record<string, ReactNode>) {
+  return [...new Set(blocks)].map((block) =>
+    content[block] ? (
+      <div key={block} data-board-block={block}>
+        {content[block]}
+      </div>
+    ) : null,
+  );
+}
+
 const businessMetrics = {
   oil: [
     "oil",
@@ -748,6 +823,24 @@ function topicGroups(topic: Topic, data?: AmoebaOverview | null) {
     });
     return keys.length ? [{ category, metric_keys: keys }] : [];
   });
+}
+
+function configuredTopicGroups(metrics: string[], data: AmoebaOverview) {
+  const byCategory = new Map<string, string[]>();
+  for (const key of new Set(metrics)) {
+    const card = data.metrics[key];
+    if (!card) continue;
+    const category =
+      data.groups.find((group) => group.metric_keys.includes(key))?.category ??
+      card.category;
+    const keys = byCategory.get(category);
+    if (keys) keys.push(key);
+    else byCategory.set(category, [key]);
+  }
+  return Array.from(byCategory, ([category, metric_keys]) => ({
+    category,
+    metric_keys,
+  }));
 }
 
 function describeComparison(
@@ -980,15 +1073,19 @@ function Overview({
   data,
   locale,
   onMetric,
+  canDrill,
+  config,
 }: {
   data: AmoebaOverview;
   locale: Locale;
   onMetric: (topic: Topic, key: string) => void;
+  canDrill: (topic: Topic) => boolean;
+  config?: V3TabConfig;
 }) {
   const t = labels[locale];
   const { start } = useBoardPeriod();
   const { asof, dim } = data;
-  const groups = overviewGroups
+  const baselineGroups = overviewGroups
     .map(({ tone, metrics }) => ({
       tone,
       entries: metrics.flatMap(([key, topic]) => {
@@ -997,99 +1094,125 @@ function Overview({
       }),
     }))
     .filter(({ entries }) => entries.length > 0);
+  const groups = config?.metrics?.length
+    ? config.metrics.flatMap((key) => {
+        const card = data.metrics[key];
+        if (!card) return [];
+        const entry = baselineGroups
+          .flatMap(({ entries }) => entries)
+          .find(({ card }) => card.metric_key === key);
+        return [
+          {
+            tone: toneOf(key) ?? "blue",
+            entries: [{ card, topic: entry?.topic }],
+          },
+        ];
+      })
+    : baselineGroups;
   const cards = groups.flatMap(({ entries }) =>
     entries.map(({ card }) => card),
   );
-  return (
-    <div className="overview">
-      <section className="overview-lead" aria-label={t.operatingSummary}>
-        <header>
-          <h2>
-            <Sparkles size={15} aria-hidden />
-            {t.operatingSummary}
-          </h2>
-          {asof && (
-            <time dateTime={asof}>
-              {dim === "d" || start === asof ? asof : `${start} – ${asof}`}
-            </time>
-          )}
-        </header>
-        <OperatingSummary cards={cards} data={data} locale={locale} />
-      </section>
-      <section className="overview-kpis" aria-label={t.coreMetrics}>
+  const summary = (
+    <section className="overview-lead" aria-label={t.operatingSummary}>
+      <header>
         <h2>
-          <Gauge size={15} aria-hidden />
-          {t.coreMetrics}
+          <Sparkles size={15} aria-hidden />
+          {t.operatingSummary}
         </h2>
-        {cards.length ? (
-          <div className="kpi-spread">
-            {groups.map(({ tone, entries }) => {
-              const primary = entries[0].card;
-              const contextDim = dim === "m" ? "y" : "m";
-              const cumulative = primary.dims[contextDim];
-              const budget = primary.comparisons?.m;
-              return (
-                <div
-                  className="metric-pair"
-                  key={tone}
-                  style={toneStyle(tone)}
-                  role="group"
-                  aria-label={entries
-                    .map(({ card }) => metricName(card, locale))
-                    .join(" / ")}
-                >
-                  <div className="pair-values">
-                    {entries.map(({ card, topic }, index) => (
-                      <OverviewMetric
-                        key={card.metric_key}
-                        card={card}
-                        dim={dim}
-                        locale={locale}
-                        featured={index === 0}
-                        onClick={() => onMetric(topic, card.metric_key)}
-                      />
-                    ))}
-                  </div>
-                  {(cumulative != null || (dim !== "m" && budget != null)) && (
-                    <div className="kpi-context">
-                      <strong>{metricName(primary, locale)}</strong>
-                      {cumulative != null && (
-                        <span>
-                          {contextDim === "m"
-                            ? locale === "zh"
-                              ? "本月累计"
-                              : "Month to date"
-                            : locale === "zh"
-                            ? "本年累计"
-                            : "Year to date"}
-                          <b>{displayValue(cumulative, primary, locale)}</b>
-                        </span>
-                      )}
-                      {dim !== "m" && budget != null && (
-                        <span>
-                          {locale === "zh"
-                            ? "月预算达成"
-                            : "Monthly attainment"}
-                          <b>{formatBudgetPct(budget)}</b>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <KpiSpark
-                    card={primary}
-                    asof={asof}
-                    label={metricName(primary, locale) + " · " + t.trend}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="empty">{t.noMetrics}</p>
+        {asof && (
+          <time dateTime={asof}>
+            {dim === "d" || start === asof ? asof : `${start} – ${asof}`}
+          </time>
         )}
-      </section>
-      <OverviewCharts data={data} locale={locale} cards={cards} />
-    </div>
+      </header>
+      <OperatingSummary cards={cards} data={data} locale={locale} />
+    </section>
+  );
+  const kpis = (
+    <section className="overview-kpis" aria-label={t.coreMetrics}>
+      <h2>
+        <Gauge size={15} aria-hidden />
+        {t.coreMetrics}
+      </h2>
+      {cards.length ? (
+        <div className="kpi-spread">
+          {groups.map(({ tone, entries }) => {
+            const primary = entries[0].card;
+            const contextDim = dim === "m" ? "y" : "m";
+            const cumulative = primary.dims[contextDim];
+            const budget = primary.comparisons?.m;
+            return (
+              <div
+                className="metric-pair"
+                key={primary.metric_key}
+                style={toneStyle(tone)}
+                role="group"
+                aria-label={entries
+                  .map(({ card }) => metricName(card, locale))
+                  .join(" / ")}
+              >
+                <div className="pair-values">
+                  {entries.map(({ card, topic }, index) => (
+                    <OverviewMetric
+                      key={card.metric_key}
+                      card={card}
+                      dim={dim}
+                      locale={locale}
+                      featured={index === 0}
+                      onClick={
+                        topic && canDrill(topic)
+                          ? () => onMetric(topic, card.metric_key)
+                          : undefined
+                      }
+                    />
+                  ))}
+                </div>
+                {(cumulative != null || (dim !== "m" && budget != null)) && (
+                  <div className="kpi-context">
+                    <strong>{metricName(primary, locale)}</strong>
+                    {cumulative != null && (
+                      <span>
+                        {contextDim === "m"
+                          ? locale === "zh"
+                            ? "本月累计"
+                            : "Month to date"
+                          : locale === "zh"
+                          ? "本年累计"
+                          : "Year to date"}
+                        <b>{displayValue(cumulative, primary, locale)}</b>
+                      </span>
+                    )}
+                    {dim !== "m" && budget != null && (
+                      <span>
+                        {locale === "zh" ? "月预算达成" : "Monthly attainment"}
+                        <b>{formatBudgetPct(budget)}</b>
+                      </span>
+                    )}
+                  </div>
+                )}
+                <KpiSpark
+                  card={primary}
+                  asof={asof}
+                  label={metricName(primary, locale) + " · " + t.trend}
+                />
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="empty">{t.noMetrics}</p>
+      )}
+    </section>
+  );
+  return (
+    <OverviewCharts
+      data={data}
+      locale={locale}
+      cards={cards}
+      config={config}
+      summary={summary}
+      kpis={kpis}
+    />
   );
 }
 
@@ -1104,11 +1227,12 @@ function OverviewMetric({
   dim: AmoebaDim;
   locale: Locale;
   featured: boolean;
-  onClick: () => void;
+  onClick?: () => void;
 }) {
+  const Element = onClick ? "button" : "div";
   return (
-    <button
-      type="button"
+    <Element
+      type={onClick ? "button" : undefined}
       className={featured ? "overview-kpi featured" : "overview-kpi compact"}
       onClick={onClick}
     >
@@ -1126,7 +1250,7 @@ function OverviewMetric({
         locale={locale}
         neutral={card.metric_key === "dis"}
       />
-    </button>
+    </Element>
   );
 }
 
@@ -1540,10 +1664,16 @@ function OverviewCharts({
   data,
   locale,
   cards,
+  config,
+  summary,
+  kpis,
 }: {
   data: AmoebaOverview;
   locale: Locale;
   cards: AmoebaMetricCard[];
+  config?: V3TabConfig;
+  summary: ReactNode;
+  kpis: ReactNode;
 }) {
   const chartId = useId();
   const { start } = useBoardPeriod();
@@ -1590,117 +1720,135 @@ function OverviewCharts({
           notation: salesTotal >= 10000 ? "compact" : "standard",
         }).format(salesTotal);
 
-  return (
-    <div className="overview-charts">
-      <section
-        className="overview-chart-panel"
-        aria-labelledby={`${chartId}-sales`}
-      >
-        <h2>
-          <Layers size={15} aria-hidden />
-          <span id={`${chartId}-sales`}>
-            {zh ? "分类销量与新能源" : "Sales Mix and New Energy"}
-          </span>
-          {salesDemo && <DemoTag locale={locale} />}
-        </h2>
-        <div className="mix-body">
-          <div
-            className="mix-total"
-            style={
-              ring.length
-                ? { background: `conic-gradient(${ring.join(",")})` }
-                : undefined
-            }
-            role={showShares ? "img" : undefined}
-            aria-label={
-              showShares
-                ? [
-                    `${
-                      salesDemo ? labels[locale].demo + " · " : ""
-                    }${volumeLabel} ${zh ? "吨" : "t"}`,
-                    ...sales.map(
-                      ({ label, value }) =>
-                        `${label} ${((value! / salesTotal) * 100).toFixed(1)}%`,
-                    ),
-                  ].join("，")
-                : undefined
-            }
-          >
-            <div>
-              <b>
-                {volumeLabel} <small>{zh ? "吨" : "t"}</small>
-              </b>
-              <small>
-                {salesDemo
-                  ? labels[locale].demo
-                  : missingSales
-                  ? zh
-                    ? "已报销量"
-                    : "Reported sales"
-                  : zh
-                  ? "油气销量"
-                  : "Fuel & gas"}
-              </small>
-            </div>
+  const salesMix = (
+    <section
+      className="overview-chart-panel"
+      aria-labelledby={`${chartId}-sales`}
+    >
+      <h2>
+        <Layers size={15} aria-hidden />
+        <span id={`${chartId}-sales`}>
+          {zh ? "分类销量与新能源" : "Sales Mix and New Energy"}
+        </span>
+        {salesDemo && <DemoTag locale={locale} />}
+      </h2>
+      <div className="mix-body">
+        <div
+          className="mix-total"
+          style={
+            ring.length
+              ? { background: `conic-gradient(${ring.join(",")})` }
+              : undefined
+          }
+          role={showShares ? "img" : undefined}
+          aria-label={
+            showShares
+              ? [
+                  `${
+                    salesDemo ? labels[locale].demo + " · " : ""
+                  }${volumeLabel} ${zh ? "吨" : "t"}`,
+                  ...sales.map(
+                    ({ label, value }) =>
+                      `${label} ${((value! / salesTotal) * 100).toFixed(1)}%`,
+                  ),
+                ].join("，")
+              : undefined
+          }
+        >
+          <div>
+            <b>
+              {volumeLabel} <small>{zh ? "吨" : "t"}</small>
+            </b>
+            <small>
+              {salesDemo
+                ? labels[locale].demo
+                : missingSales
+                ? zh
+                  ? "已报销量"
+                  : "Reported sales"
+                : zh
+                ? "油气销量"
+                : "Fuel & gas"}
+            </small>
           </div>
-          <dl className="mix-legend">
-            {sales.map(({ key, label, value, card, tone }) => (
-              <div key={key} style={toneStyle(tone)}>
-                <dt>
-                  <i aria-hidden="true" />
-                  {label}
-                </dt>
-                <dd>
-                  {card ? displayValue(value, card, locale) : "—"}
-                  {showShares && value != null && (
-                    <small>{((value / salesTotal) * 100).toFixed(1)}%</small>
-                  )}
-                  {card && isDemoCard(card) && (
-                    <>
-                      {" "}
-                      <DemoTag locale={locale} />
-                    </>
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
         </div>
-        {(hasNegativeSales || missingSales) && (
-          <p className="overview-chart-note">
-            {hasNegativeSales
-              ? zh
-                ? "销量含负值，详见分项。"
-                : "Negative sales appear in the breakdown."
-              : zh
-              ? "部分分类销量缺失。"
-              : "Some sales categories are unavailable."}
-          </p>
-        )}
-        <p className="charging-strip" style={toneStyle("violet")}>
-          <Zap size={16} aria-hidden />
-          <span>
-            {charging
-              ? metricName(charging, locale)
-              : zh
-              ? "充电量"
-              : "Charging volume"}
-          </span>
-          {charging && isDemoCard(charging) && <DemoTag locale={locale} />}
-          <b>
-            {charging
-              ? displayValue(currentValue(charging), charging, locale)
-              : "—"}
-          </b>
+        <dl className="mix-legend">
+          {sales.map(({ key, label, value, card, tone }) => (
+            <div key={key} style={toneStyle(tone)}>
+              <dt>
+                <i aria-hidden="true" />
+                {label}
+              </dt>
+              <dd>
+                {card ? displayValue(value, card, locale) : "—"}
+                {showShares && value != null && (
+                  <small>{((value / salesTotal) * 100).toFixed(1)}%</small>
+                )}
+                {card && isDemoCard(card) && (
+                  <>
+                    {" "}
+                    <DemoTag locale={locale} />
+                  </>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+      {(hasNegativeSales || missingSales) && (
+        <p className="overview-chart-note">
+          {hasNegativeSales
+            ? zh
+              ? "销量含负值，详见分项。"
+              : "Negative sales appear in the breakdown."
+            : zh
+            ? "部分分类销量缺失。"
+            : "Some sales categories are unavailable."}
         </p>
-      </section>
-      <GrossProfitPanel data={data} locale={locale} />
-      <TrendPanel
-        cards={cards}
-        locale={locale}
-        asof={data.asof}
-        start={data.dim === "range" ? start : undefined}
-      />
+      )}
+      <p className="charging-strip" style={toneStyle("violet")}>
+        <Zap size={16} aria-hidden />
+        <span>
+          {charging
+            ? metricName(charging, locale)
+            : zh
+            ? "充电量"
+            : "Charging volume"}
+        </span>
+        {charging && isDemoCard(charging) && <DemoTag locale={locale} />}
+        <b>
+          {charging
+            ? displayValue(currentValue(charging), charging, locale)
+            : "—"}
+        </b>
+      </p>
+    </section>
+  );
+  const gross = <GrossProfitPanel data={data} locale={locale} />;
+  const trend = (
+    <TrendPanel
+      cards={cards}
+      locale={locale}
+      asof={data.asof}
+      start={data.dim === "range" ? start : undefined}
+    />
+  );
+  const blocks = config?.blocks ?? defaultOverviewBlocks;
+  return (
+    <div className="overview">
+      {blocks.join(",") === defaultOverviewBlocks.join(",") ? (
+        <>
+          {summary}
+          {kpis}
+          <div className="overview-charts">
+            {salesMix}
+            {gross}
+            {trend}
+          </div>
+        </>
+      ) : (
+        renderBlocks(blocks, { summary, kpis, sales: salesMix, gross, trend })
+      )}
     </div>
   );
 }
@@ -1925,12 +2073,14 @@ function OfferTable({
   locale,
   selectedKey,
   onOpen,
+  chartStyle,
 }: {
   overview: AmoebaOverview;
   keys: string[];
   locale: Locale;
   selectedKey?: string;
   onOpen: (key: string) => void;
+  chartStyle?: string;
 }) {
   const t = labels[locale];
   const { dim } = overview;
@@ -2009,11 +2159,15 @@ function OfferTable({
                   "—"
                 ) : (
                   <span className="offer-share">
-                    <span aria-hidden>
-                      <i
-                        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                      />
-                    </span>
+                    {chartStyle !== "table" && (
+                      <span aria-hidden>
+                        <i
+                          style={{
+                            width: `${Math.min(100, Math.max(0, pct))}%`,
+                          }}
+                        />
+                      </span>
+                    )}
                     {pct.toFixed(1)}%
                   </span>
                 )}
@@ -2214,14 +2368,20 @@ function ScopedBoard({
   locale,
   reloadHierarchy,
   hierarchyFailed,
+  design,
 }: {
   units: AmoebaBusinessUnit[];
   locale: Locale;
   reloadHierarchy: () => void;
   hierarchyFailed: boolean;
+  design?: V3BoardDesign;
 }) {
   const t = labels[locale];
-  const [drawerCard, setDrawer] = useState<AmoebaMetricCard | null>(null);
+  const [drawer, setDrawer] = useState<{
+    card: AmoebaMetricCard;
+    tabId: string | undefined;
+    config: V3TabConfig | undefined;
+  } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const visibility = useBoardTree();
   const [selection, select] = useState<number | null>(null);
@@ -2242,13 +2402,43 @@ function ScopedBoard({
     select(id);
     if (contentScroll.current) contentScroll.current.scrollTop = 0;
   }
-  const [topic, setTopic] = useState<Topic>("core");
-  const boards = useSharedBoards();
-  const [sharedId, setSharedId] = useState<string | null>(null);
+  const [legacyTopic, setTopic] = useState<Topic>("core");
+  const businessTabs = design?.tabs.filter((tab) => tab.enabled);
+  const activeBusinessTab =
+    businessTabs?.find((tab) => tab.id === design?.tabId) ?? businessTabs?.[0];
+  const config = activeBusinessTab?.config ?? undefined;
+  const topic = design
+    ? templateTopic(config?.template) ?? "custom"
+    : legacyTopic;
+  const composed = Boolean(design);
+  const boards = useSharedBoards(composed);
+  const reloadBoards = boards.reload;
+  useEffect(() => {
+    if (!composed) return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") reloadBoards();
+    };
+    const onHistoryReturn = (event: PageTransitionEvent) => {
+      if (event.persisted) reloadBoards();
+    };
+    window.addEventListener("focus", reloadBoards);
+    window.addEventListener("pageshow", onHistoryReturn);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", reloadBoards);
+      window.removeEventListener("pageshow", onHistoryReturn);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [composed, reloadBoards]);
+  const [localStaticId, setLocalStaticId] = useState<string | null>(null);
+  const controlledStatic = design?.staticId !== undefined;
+  const sharedId = controlledStatic ? design.staticId : localStaticId;
   const tabsId = useId();
   const tabStrip = useRef<HTMLDivElement>(null);
   const topicJump = useRef<HTMLButtonElement>(null);
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
+  const staticTrigger = useRef<HTMLButtonElement>(null);
+  const [staticMenuOpen, setStaticMenuOpen] = useState(false);
   const [metricPath, setMetricPath] = useState<string[]>(["oil"]);
   const paths = useMemo(() => {
     const byId = new Map(units.map((u) => [u.department_id, u]));
@@ -2332,7 +2522,16 @@ function ScopedBoard({
     () => (overview.data ? withDemoFill(overview.data) : overview.data),
     [overview.data],
   );
-  const groups = topicGroups(topic, data);
+  const onMetricsChange = design?.onMetricsChange;
+  useEffect(() => {
+    if (data) onMetricsChange?.(data.metrics);
+  }, [data, onMetricsChange]);
+  const groups =
+    config?.metrics?.length && data
+      ? configuredTopicGroups(config.metrics, data)
+      : topic === "custom"
+      ? []
+      : topicGroups(topic, data);
   const selected = metricPath.at(-1);
   const root = metricPath[0];
   const card =
@@ -2347,19 +2546,51 @@ function ScopedBoard({
         : [card.metric_key]
       : [];
   const [lastBoards, setLastBoards] = useState(boards.data);
-  const visibleBoards = boards.data ?? (boards.loading ? lastBoards : null);
+  const visibleBoards =
+    boards.data ?? (!design && boards.loading ? lastBoards : null);
   const shared = visibleBoards?.find((board) => board.id === sharedId);
-  const tabs = [
-    ...topics.map((key) => ({ key: String(key), label: t[key] })),
-    ...(visibleBoards ?? []).map((board) => ({
-      key: "shared-" + board.id,
-      label:
-        board.name === board.filename
-          ? board.filename.replace(/\.html?$/i, "") || board.filename
-          : board.name,
-    })),
-  ];
-  const activeTab = shared ? "shared-" + shared.id : topic;
+  const staticTabs = (visibleBoards ?? []).map((board) => ({
+    key: "shared-" + board.id,
+    label:
+      board.name === board.filename
+        ? board.filename.replace(/\.html?$/i, "") || board.filename
+        : board.name,
+  }));
+  const hasStaticTabs = staticTabs.length > 0;
+  useEffect(() => {
+    if (!boards.loading && !hasStaticTabs) setStaticMenuOpen(false);
+  }, [boards.loading, hasStaticTabs]);
+  const tabs = businessTabs
+    ? businessTabs.map((tab) => ({ key: tab.id, label: tab.name }))
+    : [
+        ...topics.map((key) => ({ key: String(key), label: t[key] })),
+        ...staticTabs,
+      ];
+  const requestedTab = design?.tabId;
+  const onTabChange = design?.onTabChange;
+  const onStaticChange = design?.onStaticChange;
+  const fallbackTabId = activeBusinessTab?.id;
+  useEffect(() => {
+    if (fallbackTabId && requestedTab !== fallbackTabId)
+      onTabChange?.(fallbackTabId);
+  }, [fallbackTabId, requestedTab, onTabChange]);
+  useEffect(() => {
+    if (!sharedId || shared || boards.loading) return;
+    if (!controlledStatic) setLocalStaticId(null);
+    onStaticChange?.(null);
+  }, [sharedId, shared, boards.loading, controlledStatic, onStaticChange]);
+  const activeTab = shared
+    ? "shared-" + shared.id
+    : design
+    ? fallbackTabId
+    : topic;
+  const drawerCard =
+    drawer && drawer.tabId === activeTab && drawer.config === config
+      ? drawer.card
+      : null;
+  useEffect(() => {
+    if (drawer && !drawerCard) setDrawer(null);
+  }, [drawer, drawerCard]);
   const activeIndex = tabs.findIndex(({ key }) => key === activeTab);
   useEffect(() => {
     const strip = tabStrip.current;
@@ -2372,22 +2603,42 @@ function ScopedBoard({
       strip.scrollLeft += tab.right - track.right;
   }, [activeTab, tabs.length]);
 
+  function toggleStaticMenu(next: boolean) {
+    if (next) reloadBoards();
+    setStaticMenuOpen(next);
+  }
+
   function changeTab(key: string) {
     setDrawer(null);
     if (contentScroll.current) contentScroll.current.scrollTop = 0;
-    const next = topics.find((item) => item === key);
-    if (!next) {
-      setSharedId(key.slice("shared-".length));
+    const nextTab = businessTabs?.find((tab) => tab.id === key);
+    const next = design
+      ? templateTopic(nextTab?.config?.template)
+      : templateTopic(key);
+    if (!nextTab && staticTabs.some((tab) => tab.key === key)) {
+      const id = key.slice("shared-".length);
+      if (!controlledStatic) setLocalStaticId(id);
+      onStaticChange?.(id);
       return;
     }
-    setSharedId(null);
-    setTopic(next);
-    const nextGroups = topicGroups(next, data);
+    if (!controlledStatic) setLocalStaticId(null);
+    onStaticChange?.(null);
+    if (nextTab) onTabChange?.(nextTab.id);
+    if (!design && next) setTopic(next);
+    const nextGroups =
+      nextTab?.config?.metrics?.length && data
+        ? configuredTopicGroups(nextTab.config.metrics, data)
+        : next
+        ? topicGroups(next, data)
+        : [];
     const keys = nextGroups.flatMap((group) => group.metric_keys);
     if (!keys.includes(root))
       setMetricPath(
         selected && keys.includes(selected) ? [selected] : keys.slice(0, 1),
       );
+  }
+  function drillTarget(next: Topic) {
+    return design ? businessTabs?.find((tab) => tab.id === next)?.id : next;
   }
   function inspectMetric(key: string) {
     setMetricPath([key]);
@@ -2396,6 +2647,8 @@ function ScopedBoard({
   const leadKeys =
     topic === "core"
       ? []
+      : topic === "custom"
+      ? [...topicKeys]
       : topicLeadMetrics[topic].filter((key) => topicKeys.has(key));
   const displayed = new Set(leadKeys);
   if (topic === "nonoil") displayed.delete("gprate");
@@ -2472,73 +2725,67 @@ function ScopedBoard({
           },
         ].filter(({ metric_keys }) => metric_keys.length > 0)
       : supportingSections;
-  const content = data && card && (
-    <>
-      {sections.filter(({ headline }) => headline).map(reportGroup)}
-      <div
-        className={
-          topic === "finance" ? "topic-workspace finance" : "topic-workspace"
-        }
-        data-has-side={offerKeys.length > 0 || sideSections.length > 0}
-      >
-        <div className="topic-workspace-column">
-          {topic === "finance" && (
-            <GrossProfitPanel
-              data={data}
-              locale={locale}
-              title={
-                locale === "zh" ? "业务毛利情况" : "Gross profit by business"
-              }
-            />
-          )}
-          <TrendPanel
-            cards={[card]}
+  let content: ReactNode;
+  if (data && card) {
+    const kpis = sections.filter(({ headline }) => headline).map(reportGroup);
+    const gross = topic === "finance" && (
+      <GrossProfitPanel
+        data={data}
+        locale={locale}
+        title={locale === "zh" ? "业务毛利情况" : "Gross profit by business"}
+      />
+    );
+    const trend = (
+      <TrendPanel
+        cards={[card]}
+        locale={locale}
+        asof={data.asof}
+        start={dim === "range" ? rangeStart : undefined}
+        detailTitle={`${
+          dim === "range" ? t.rangeTrend : t.trend
+        } · ${metricName(card, locale)}`}
+      />
+    );
+    const details = sideSections.length > 0 && (
+      <div className="topic-workspace-panel">
+        {sideSections.map(reportGroup)}
+      </div>
+    );
+    const discounts = offerKeys.length > 0 && (
+      <div className="topic-workspace-panel">
+        <OfferTable
+          overview={data}
+          keys={offerKeys}
+          locale={locale}
+          selectedKey={card.metric_key}
+          onOpen={inspectMetric}
+          chartStyle={config?.chartStyle}
+        />
+      </div>
+    );
+    const ranks =
+      current?.level !== "station" &&
+      descendants.length > 0 &&
+      // Ranking units on invented figures would mislead; say so instead.
+      (isDemoCard(card) ? (
+        <div className="section-head">
+          <h2>{t.ranks}</h2>
+          <span className="caption">{t.demoNoRank}</span>
+        </div>
+      ) : (
+        <div className={topic === "nonoil" ? "topic-rank-strip" : undefined}>
+          <RankLists
+            units={descendants}
+            level={current?.level}
+            card={card}
+            dim={dim}
+            values={data?.unit_values}
             locale={locale}
-            asof={data.asof}
-            start={dim === "range" ? rangeStart : undefined}
-            detailTitle={`${
-              dim === "range" ? t.rangeTrend : t.trend
-            } · ${metricName(card, locale)}`}
+            onSelect={selectUnit}
           />
         </div>
-        {sideSections.length > 0 && (
-          <div className="topic-workspace-panel">
-            {sideSections.map(reportGroup)}
-          </div>
-        )}
-        {offerKeys.length > 0 && (
-          <div className="topic-workspace-panel">
-            <OfferTable
-              overview={data}
-              keys={offerKeys}
-              locale={locale}
-              selectedKey={card.metric_key}
-              onOpen={inspectMetric}
-            />
-          </div>
-        )}
-      </div>
-      {current?.level !== "station" &&
-        descendants.length > 0 &&
-        // Ranking units on invented figures would mislead; say so instead.
-        (isDemoCard(card) ? (
-          <div className="section-head">
-            <h2>{t.ranks}</h2>
-            <span className="caption">{t.demoNoRank}</span>
-          </div>
-        ) : (
-          <div className={topic === "nonoil" ? "topic-rank-strip" : undefined}>
-            <RankLists
-              units={descendants}
-              level={current?.level}
-              card={card}
-              dim={dim}
-              values={data?.unit_values}
-              locale={locale}
-              onSelect={selectUnit}
-            />
-          </div>
-        ))}
+      ));
+    const drilldown = (
       <section className="metric-focus" aria-label={t.metric}>
         <div className="focus-head">
           <div className="metric-crumbs" role="group" aria-label={t.metricPath}>
@@ -2569,7 +2816,10 @@ function ScopedBoard({
             </span>
             <ValueSource card={card} dim={dim} locale={locale} />
           </div>
-          <button className="focus-action" onClick={() => setDrawer(card)}>
+          <button
+            className="focus-action"
+            onClick={() => setDrawer({ card, tabId: activeTab, config })}
+          >
             {t.linkedDetail}
             <ChevronRight size={14} aria-hidden />
           </button>
@@ -2611,48 +2861,88 @@ function ScopedBoard({
           },
         )}
       </section>
-      {topic === "finance" && supportingSections.map(reportGroup)}
-      {current?.level === "station" && (
-        <>
-          <div className="section-head">
-            <h2>{t.details}</h2>
-            <span>
-              {metricName(card, locale)}
-              {card.unit && ` (${card.unit})`}
-            </span>
-          </div>
-          <div className="detail">
-            <table>
-              <thead>
-                <tr>
-                  <th>{t.period}</th>
-                  <th>{t.value}</th>
-                  <th>{t.reference}</th>
+    );
+    const financeDetails =
+      topic === "finance" && supportingSections.map(reportGroup);
+    const station = current?.level === "station" && (
+      <>
+        <div className="section-head">
+          <h2>{t.details}</h2>
+          <span>
+            {metricName(card, locale)}
+            {card.unit && ` (${card.unit})`}
+          </span>
+        </div>
+        <div className="detail">
+          <table>
+            <thead>
+              <tr>
+                <th>{t.period}</th>
+                <th>{t.value}</th>
+                <th>{t.reference}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(dim === "range" ? [dim, ...periods] : periods).map((p) => (
+                <tr key={p}>
+                  <th scope="row">{t[p]}</th>
+                  <td>{displayValue(card.dims[p], card, locale)}</td>
+                  <td>
+                    {t.change[p]} {comparison(card, p)}
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {(dim === "range" ? [dim, ...periods] : periods).map((p) => (
-                  <tr key={p}>
-                    <th scope="row">{t[p]}</th>
-                    <td>{displayValue(card.dims[p], card, locale)}</td>
-                    <td>
-                      {t.change[p]} {comparison(card, p)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <p>{locale === "zh" ? card.note_zh : card.note_en}</p>
+              ))}
+            </tbody>
+          </table>
+          <p>{locale === "zh" ? card.note_zh : card.note_en}</p>
+        </div>
+      </>
+    );
+    const blocks = config?.blocks ?? defaultTopicBlocks;
+    const baseline = defaultTopicBlocks.filter((block) =>
+      block === "gross" || block === "discounts" ? topic === "finance" : true,
+    );
+    content = [baseline.join(","), defaultTopicBlocks.join(",")].includes(
+      blocks.join(","),
+    ) ? (
+      <>
+        {kpis}
+        <div
+          className={
+            topic === "finance" ? "topic-workspace finance" : "topic-workspace"
+          }
+          data-has-side={Boolean(details || discounts)}
+        >
+          <div className="topic-workspace-column">
+            {gross}
+            {trend}
           </div>
-        </>
-      )}
-    </>
-  );
+          {details}
+          {discounts}
+        </div>
+        {ranks}
+        {drilldown}
+        {financeDetails}
+        {station}
+      </>
+    ) : (
+      renderBlocks(blocks, {
+        kpis,
+        gross,
+        trend,
+        details: details || financeDetails,
+        discounts,
+        ranks,
+        drilldown,
+        station,
+      })
+    );
+  }
   return (
     <>
       <header className="board-header">
         <div className="mast">
-          <h1>{t.title}</h1>
+          <h1>{design?.frame?.title || t.title}</h1>
           {!shared && (
             <div className="controls">
               <BoardPeriodPicker />
@@ -2700,59 +2990,68 @@ function ScopedBoard({
             ))}
           </nav>
         )}
-        <div className="topics">
-          <Dropdown
-            autoFocus
-            destroyOnHidden
-            trigger={["click"]}
-            placement="bottomLeft"
-            overlayClassName="topic-menu-panel"
-            getPopupContainer={(trigger) =>
-              trigger.closest<HTMLElement>(".amoeba-v3") ?? document.body
-            }
-            open={topicMenuOpen}
-            onOpenChange={setTopicMenuOpen}
-            menu={{
-              "aria-label": t.jumpTopic,
-              selectable: true,
-              selectedKeys: [activeTab],
-              items: tabs.map(({ key, label }) => ({
-                key,
-                role: "menuitemradio",
-                "aria-checked": key === activeTab,
-                label: (
-                  <span className="topic-menu-label">
-                    <span>{label}</span>
-                    {key === activeTab && <Check size={15} aria-hidden />}
-                  </span>
-                ),
-              })),
-              onClick: ({ key, domEvent }) => {
-                domEvent.preventDefault();
-                changeTab(key);
-                topicJump.current?.focus({ preventScroll: true });
-              },
-            }}
-          >
-            <button
-              type="button"
-              ref={topicJump}
-              className="topic-jump"
-              aria-label={`${t.jumpTopic} · ${tabs[activeIndex].label}`}
-              aria-haspopup="menu"
-              aria-expanded={topicMenuOpen}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  setTopicMenuOpen(true);
-                }
+        <div
+          className="topics"
+          hidden={tabs.length === 0 && staticTabs.length === 0}
+        >
+          {tabs.length > 0 && (
+            <Dropdown
+              autoFocus
+              destroyOnHidden
+              trigger={["click"]}
+              placement="bottomLeft"
+              overlayClassName="topic-menu-panel"
+              getPopupContainer={(trigger) =>
+                trigger.closest<HTMLElement>(".amoeba-v3") ?? document.body
+              }
+              open={topicMenuOpen}
+              onOpenChange={setTopicMenuOpen}
+              menu={{
+                "aria-label": t.jumpTopic,
+                selectable: true,
+                selectedKeys: activeTab ? [activeTab] : [],
+                items: tabs.map(({ key, label }) => ({
+                  key,
+                  role: "menuitemradio",
+                  "aria-checked": key === activeTab,
+                  label: (
+                    <span className="topic-menu-label">
+                      <span>{label}</span>
+                      {key === activeTab && <Check size={15} aria-hidden />}
+                    </span>
+                  ),
+                })),
+                onClick: ({ key, domEvent }) => {
+                  domEvent.preventDefault();
+                  changeTab(key);
+                  topicJump.current?.focus({ preventScroll: true });
+                },
               }}
             >
-              <Layers size={14} aria-hidden />
-              <span>{locale === "zh" ? "全部看板" : "All boards"}</span>
-              <ChevronDown size={14} aria-hidden />
-            </button>
-          </Dropdown>
+              <button
+                type="button"
+                ref={topicJump}
+                className="topic-jump"
+                aria-label={
+                  tabs[activeIndex]
+                    ? `${t.jumpTopic} · ${tabs[activeIndex].label}`
+                    : t.jumpTopic
+                }
+                aria-haspopup="menu"
+                aria-expanded={topicMenuOpen}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setTopicMenuOpen(true);
+                  }
+                }}
+              >
+                <Layers size={14} aria-hidden />
+                <span>{locale === "zh" ? "全部看板" : "All boards"}</span>
+                <ChevronDown size={14} aria-hidden />
+              </button>
+            </Dropdown>
+          )}
           <div
             className="topic-strip"
             ref={tabStrip}
@@ -2767,7 +3066,9 @@ function ScopedBoard({
                 id={tabsId + key}
                 aria-selected={key === activeTab}
                 aria-controls={tabsId + "-panel"}
-                tabIndex={key === activeTab ? 0 : -1}
+                tabIndex={
+                  key === activeTab || (activeIndex < 0 && index === 0) ? 0 : -1
+                }
                 onClick={() => changeTab(key)}
                 onKeyDown={(event) => {
                   let target;
@@ -2788,56 +3089,103 @@ function ScopedBoard({
                 {label}
               </button>
             ))}
+            {design && hasStaticTabs && (
+              <Dropdown
+                autoFocus
+                destroyOnHidden
+                trigger={["click"]}
+                open={staticMenuOpen && !boards.loading}
+                onOpenChange={toggleStaticMenu}
+                menu={{
+                  "aria-label": t.shared,
+                  selectable: true,
+                  selectedKeys: shared ? ["shared-" + shared.id] : [],
+                  items: staticTabs.map(({ key, label }) => ({ key, label })),
+                  onClick: ({ key }) => {
+                    changeTab(key);
+                    setStaticMenuOpen(false);
+                    staticTrigger.current?.focus({ preventScroll: true });
+                  },
+                }}
+              >
+                <button
+                  type="button"
+                  ref={staticTrigger}
+                  className="more-boards"
+                  aria-haspopup="menu"
+                  aria-expanded={staticMenuOpen && !boards.loading}
+                  aria-label={t.shared}
+                  title={t.shared}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                      event.preventDefault();
+                      toggleStaticMenu(true);
+                    }
+                  }}
+                >
+                  <EllipsisVertical size={18} aria-hidden />
+                </button>
+              </Dropdown>
+            )}
           </div>
-          <button
-            type="button"
-            className="more-boards"
-            aria-haspopup="dialog"
-            onClick={() => setConfirmLeave(true)}
-            aria-label={t.upload}
-            title={t.upload}
-          >
-            <EllipsisVertical size={18} aria-hidden />
-          </button>
-          <div className="topic-pager">
-            {!shared && (
+          {!design && (
+            <button
+              type="button"
+              className="more-boards"
+              aria-haspopup="dialog"
+              onClick={() => setConfirmLeave(true)}
+              aria-label={t.upload}
+              title={t.upload}
+            >
+              <EllipsisVertical size={18} aria-hidden />
+            </button>
+          )}
+          {activeIndex >= 0 && (
+            <div className="topic-pager">
+              {!shared && (
+                <button
+                  type="button"
+                  aria-label={t.print}
+                  title={t.print}
+                  onClick={() => window.print()}
+                >
+                  <Printer size={15} aria-hidden />
+                </button>
+              )}
               <button
                 type="button"
-                aria-label={t.print}
-                title={t.print}
-                onClick={() => window.print()}
+                aria-label={t.previousTopic}
+                title={t.previousTopic}
+                disabled={activeIndex === 0}
+                onClick={() => changeTab(tabs[activeIndex - 1].key)}
               >
-                <Printer size={15} aria-hidden />
+                <ChevronLeft size={15} aria-hidden />
               </button>
-            )}
-            <button
-              type="button"
-              aria-label={t.previousTopic}
-              title={t.previousTopic}
-              disabled={activeIndex === 0}
-              onClick={() => changeTab(tabs[activeIndex - 1].key)}
-            >
-              <ChevronLeft size={15} aria-hidden />
-            </button>
-            <span role="status">
-              <b>{activeIndex + 1}</b>/{tabs.length}
-            </span>
-            <button
-              type="button"
-              aria-label={t.nextTopic}
-              title={t.nextTopic}
-              disabled={activeIndex === tabs.length - 1}
-              onClick={() => changeTab(tabs[activeIndex + 1].key)}
-            >
-              <ChevronRight size={15} aria-hidden />
-            </button>
-          </div>
-          <span
-            className="topic-progress"
-            aria-hidden
-            style={{ width: `${((activeIndex + 1) / tabs.length) * 100}%` }}
-          />
+              <span role="status">
+                <b>{activeIndex + 1}</b>/{tabs.length}
+              </span>
+              <button
+                type="button"
+                aria-label={t.nextTopic}
+                title={t.nextTopic}
+                disabled={activeIndex === tabs.length - 1}
+                onClick={() => changeTab(tabs[activeIndex + 1].key)}
+              >
+                <ChevronRight size={15} aria-hidden />
+              </button>
+            </div>
+          )}
+          {activeIndex >= 0 && (
+            <span
+              className="topic-progress"
+              aria-hidden
+              style={{ width: `${((activeIndex + 1) / tabs.length) * 100}%` }}
+            />
+          )}
         </div>
+        {design && shared && (
+          <h2 className="static-board-title">{shared.name}</h2>
+        )}
       </header>
       <div
         className={shared ? "board-content shared-content" : "board-content"}
@@ -2852,15 +3200,29 @@ function ScopedBoard({
         <div
           role="tabpanel"
           id={tabsId + "-panel"}
-          aria-labelledby={tabsId + activeTab}
+          aria-labelledby={
+            !design || (!shared && activeTab) ? tabsId + activeTab : undefined
+          }
+          aria-label={
+            design
+              ? shared?.name ?? (!activeTab ? t.topics : undefined)
+              : undefined
+          }
         >
           {shared ? (
             <SharedBoardView
               board={shared}
               key={shared.id + ":" + refreshKey}
             />
+          ) : design && !config ? (
+            <p className="empty">
+              {activeBusinessTab ? t.noPublishedContent : t.noEnabledTabs}
+            </p>
           ) : (
             <>
+              {config?.heading && (
+                <h2 className="design-tab-heading">{config.heading}</h2>
+              )}
               {raw &&
                 !hierarchyFailed &&
                 (automaticDay || (earlierDay && !initialDay)) && (
@@ -2916,9 +3278,14 @@ function ScopedBoard({
                 <Overview
                   data={data}
                   locale={locale}
+                  config={config}
+                  canDrill={(next) => Boolean(drillTarget(next))}
                   onMetric={(next, key) => {
-                    changeTab(next);
-                    setMetricPath([key]);
+                    const target = drillTarget(next);
+                    if (target) {
+                      changeTab(target);
+                      setMetricPath([key]);
+                    }
                   }}
                 />
               ) : content ? (
@@ -2984,18 +3351,35 @@ function ScopedBoard({
   );
 }
 
-export default function BoardV3() {
+export default function BoardV3({ design }: { design?: V3BoardDesign } = {}) {
   const locale = useBoardLocale();
   const hierarchy = useBusinessHierarchy();
   const [lastUnits, setLastUnits] = useState<AmoebaBusinessUnit[] | null>(null);
   const units = hierarchy.data ?? (hierarchy.loading ? lastUnits : null);
   return (
-    <main className="amoeba-v3">
+    <main
+      className="amoeba-v3"
+      data-composed={design ? true : undefined}
+      data-density={design?.frame?.density}
+      data-header-style={design?.frame?.headerStyle}
+      style={
+        design?.frame?.accent && design.frame.accent !== "#c8102e"
+          ? ({
+              "--board-brand": design.frame.accent,
+              "--board-brand-soft":
+                "color-mix(in srgb,var(--board-brand) 9%,var(--board-card))",
+              "--board-brand-line":
+                "color-mix(in srgb,var(--board-brand) 23%,var(--board-line))",
+            } as CSSProperties)
+          : undefined
+      }
+    >
       <style>{styles}</style>
       {hierarchy.loading && !units ? (
         <PumpjackLoader />
       ) : (
         <ScopedBoard
+          design={design}
           hierarchyFailed={!!hierarchy.error}
           units={units ?? []}
           locale={locale}

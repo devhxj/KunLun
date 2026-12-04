@@ -338,13 +338,20 @@ describe("buildPermissionPickerGroups", () => {
     expect(
       summarize(null, [
         { key: "amoeba", label: "View" },
+        { key: "amoeba_frame_design", label: "Frame" },
+        { key: "amoeba_tab_manage", label: "Manage tabs" },
         { key: "amoeba_edit", label: "Edit" },
       ])[0]?.blocks,
     ).toContainEqual({
       kind: "page",
       id: "amoeba",
       title: "nav.amoeba",
-      keys: ["amoeba", "amoeba_edit"],
+      keys: [
+        "amoeba",
+        "amoeba_frame_design",
+        "amoeba_tab_manage",
+        "amoeba_edit",
+      ],
     });
   });
 

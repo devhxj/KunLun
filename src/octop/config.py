@@ -9,7 +9,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,6 +19,7 @@ DEFAULT_MAX_UPLOAD_MB = 100
 MIN_MAX_UPLOAD_MB = 1
 MAX_MAX_UPLOAD_MB = 1024
 DEFAULT_BROWSER_IDLE_TIMEOUT_MINUTES = 30
+AmoebaDesignEntry = Literal["legacy", "design"]
 
 _VALID_DRIVERS = frozenset({"sqlite", "postgresql"})
 
@@ -173,6 +174,7 @@ class OctopConfig:
     # External origin when a TLS-terminating proxy omits X-Forwarded-Proto.
     # Empty means "use the request". No path, query, or fragment.
     public_base_url: str = ""
+    amoeba_design_entry: AmoebaDesignEntry = "legacy"
 
     @property
     def max_upload_bytes(self) -> int:
@@ -535,6 +537,15 @@ def normalize_public_base_url(raw: object) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _amoeba_design_entry(value: str | None) -> AmoebaDesignEntry:
+    normalized = value.strip().lower() if value is not None else "legacy"
+    if normalized == "legacy":
+        return "legacy"
+    if normalized == "design":
+        return "design"
+    raise ValueError("amoeba_design_entry must be legacy or design")
+
+
 def validate_persisted_config(raw: dict[str, Any]) -> None:
     """Raise ``ValueError`` when ``raw`` cannot be stored as ``config.json``.
 
@@ -586,6 +597,7 @@ def validate_persisted_config(raw: dict[str, Any]) -> None:
         raise ValueError("browser_idle_timeout_minutes must be >= 0")
     if "public_base_url" in raw:
         normalize_public_base_url(raw.get("public_base_url"))
+    _amoeba_design_entry(_optional_str(raw, "amoeba_design_entry"))
 
     if "database" in raw:
         section = _parse_database_section(raw.get("database"))
@@ -684,6 +696,12 @@ def load_config(path: Path) -> OctopConfig:
         v := os.environ.get("OCTOP_CRON_TIMEZONE")
     ):
         merged["default_timezone"] = v
+    design_entry = _amoeba_design_entry(_optional_str(raw, "amoeba_design_entry"))
+    if v := os.environ.get("OCTOP_AMOEBA_DESIGN_ENTRY"):
+        try:
+            design_entry = _amoeba_design_entry(v)
+        except ValueError:
+            logger.warning("env OCTOP_AMOEBA_DESIGN_ENTRY is invalid; using %s", design_entry)
     if v := os.environ.get("OCTOP_CORS_ORIGINS"):
         merged["cors_origins"] = [s.strip() for s in v.split(",") if s.strip()]
     if v := os.environ.get("OCTOP_ENABLE_DASHBOARD"):
@@ -834,6 +852,7 @@ def load_config(path: Path) -> OctopConfig:
         cors_origins=list(merged.get("cors_origins") or []),
         default_timezone=str(merged.get("default_timezone") or "Asia/Shanghai"),
         git_binary=str(merged.get("git_binary") or "").strip(),
+        amoeba_design_entry=design_entry,
         enable_dashboard=bool(merged["enable_dashboard"]),
         enable_api_docs=bool(merged["enable_api_docs"]),
         require_setup_password=bool(merged["require_setup_password"]),

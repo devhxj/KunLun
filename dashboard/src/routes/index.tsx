@@ -14,7 +14,7 @@ const PersonalizationPage = lazy(
 );
 const ACPPage = lazy(() => import("../pages/Agent/ACP"));
 const TokenUsagePage = lazy(() => import("../pages/Control/TokenUsage"));
-const BoardHost = lazy(() => import("../pages/Amoeba/versions/BoardHost"));
+const BoardHost = lazy(() => import("../pages/Amoeba/design/BoardEntry"));
 const MyStaticBoardsPage = lazy(() => import("../pages/MyStaticBoards"));
 
 // Lazy-loaded pages — Control

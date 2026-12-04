@@ -39,12 +39,15 @@ vi.mock("../../Agent/Workspace/components/FileViewer", () => ({
 const prefix = "amoeba.versions.submit.";
 
 function Panel({
+  agentId = "expert",
   filePath = "drafts/board.tsx",
   onBoardVersionCreated,
+  onDesignDraftCreated,
 }: Pick<
   React.ComponentProps<typeof FilePanelContent>,
-  "onBoardVersionCreated"
+  "onBoardVersionCreated" | "onDesignDraftCreated"
 > & {
+  agentId?: string;
   filePath?: string;
 }) {
   const [actions, setActions] = useState<ReactNode>(null);
@@ -52,10 +55,11 @@ function Panel({
     <>
       <div>{actions}</div>
       <FilePanelContent
-        agentId="expert"
+        agentId={agentId}
         filePath={filePath}
         onActionsChange={setActions}
         onBoardVersionCreated={onBoardVersionCreated}
+        onDesignDraftCreated={onDesignDraftCreated}
       />
     </>
   );
@@ -209,5 +213,30 @@ describe("FilePanelContent board version submission", () => {
       await screen.findByRole("button", { name: "amoeba.sharedBoards.submit" }),
     ).toBeEnabled();
     expect(mocks.requestBlob).not.toHaveBeenCalled();
+  });
+
+  it("submits a design expert file through the bound agent and opens the returned target", async () => {
+    mocks.user.role = "user";
+    const agentId = "amdesign-5-finance";
+    const path = "design-drafts/thr_finance/draft.json";
+    mocks.request
+      .mockResolvedValueOnce({ content: "Displayed JSON" })
+      .mockResolvedValueOnce({ id: "design-1", target: "finance" });
+    render(<Panel agentId={agentId} filePath={path} />);
+
+    await screen.findByText("Displayed JSON");
+    fireEvent.click(
+      screen.getByRole("button", { name: "amoeba.designExpert.submit" }),
+    );
+    expect(
+      await screen.findByRole("link", { name: "amoeba.designExpert.open" }),
+    ).toHaveAttribute("href", "/amoeba?design=finance&draft=design-1");
+    expect(mocks.request).toHaveBeenLastCalledWith(
+      "/amoeba/design/expert-drafts",
+      {
+        method: "POST",
+        body: JSON.stringify({ agent_id: agentId, path }),
+      },
+    );
   });
 });

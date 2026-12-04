@@ -431,6 +431,26 @@ def test_tls_from_file(tmp_path: Path):
     assert cfg.tls.domains == ["a.example.com"]
 
 
+def test_amoeba_design_entry_file_default_env_override_and_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OCTOP_AMOEBA_DESIGN_ENTRY", raising=False)
+    path = tmp_path / "config.json"
+    assert load_config(path).amoeba_design_entry == "legacy"
+    assert json.loads(path.read_text(encoding="utf-8"))["amoeba_design_entry"] == "legacy"
+    path.write_text("{}", encoding="utf-8")
+    assert load_config(path).amoeba_design_entry == "legacy"
+    path.write_text('{"amoeba_design_entry":"design"}', encoding="utf-8")
+    assert load_config(path).amoeba_design_entry == "design"
+    monkeypatch.setenv("OCTOP_AMOEBA_DESIGN_ENTRY", "legacy")
+    assert load_config(path).amoeba_design_entry == "legacy"
+    monkeypatch.setenv("OCTOP_AMOEBA_DESIGN_ENTRY", "typo")
+    assert load_config(path).amoeba_design_entry == "design"
+    path.write_text('{"amoeba_design_entry":"typo"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="amoeba_design_entry"):
+        load_config(path)
+
+
 def test_default_timezone_written_on_fresh_config(tmp_path: Path):
     cfg = load_config(tmp_path / "config.json")
     assert cfg.default_timezone == "Asia/Shanghai"

@@ -7,8 +7,6 @@ import {
   useRef,
   useState,
   type ComponentType,
-  type KeyboardEvent,
-  type PointerEvent,
   type ReactNode,
 } from "react";
 import { Alert, App, Button, Grid, Spin } from "antd";
@@ -21,7 +19,6 @@ import {
   Star,
 } from "lucide-react";
 import { EditOutlined } from "@ant-design/icons";
-import { useSize } from "ahooks";
 import { useTranslation } from "react-i18next";
 import { useLocation, useSearchParams } from "react-router-dom";
 import {
@@ -31,7 +28,7 @@ import {
 } from "../../../api/modules/amoebaVersions";
 import { userCan } from "../../../utils/permissions";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { beginPointerDragSession } from "../../../hooks/usePointerDragSession";
+import { useBoardPanelResize } from "../useBoardPanelResize";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { BOARD_SDK_VERSION } from "./constants";
 import { BoardVersionDialogs } from "./BoardVersionDialogs";
@@ -347,7 +344,10 @@ function BoardEditor() {
   function writeVersionUrl(id: string | null, replace = false) {
     const next = new URLSearchParams(params);
     if (id) next.set("version", id);
-    else next.delete("version");
+    else {
+      next.delete("version");
+      next.set("legacy", "1");
+    }
     if (next.toString() === params.toString()) return;
     localNavigation.current = true;
     setParams(next, { replace });
@@ -442,58 +442,7 @@ function BoardEditor() {
   const builtinName = t("amoeba.versions.builtin");
   const editorName = t("amoeba.versions.expertLabel");
   const showEditor = canEdit && editing && !accessError;
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const expertRef = useRef<HTMLElement>(null);
-  const endResize = useRef<(() => void) | null>(null);
-  const [expertWidth, setExpertWidth] = useState<number>();
-  const bodyWidth = useSize(bodyRef)?.width ?? 0;
-  const maxExpertWidth = Math.floor(bodyWidth * 0.65);
-  const minExpertWidth = Math.min(340, maxExpertWidth);
-  const clampExpertWidth = (width: number) =>
-    Math.min(maxExpertWidth, Math.max(minExpertWidth, width));
-  const displayedExpertWidth = clampExpertWidth(
-    expertWidth ?? Math.min(480, Math.round(bodyWidth * 0.34)),
-  );
-
-  useEffect(() => () => endResize.current?.(), [showEditor, narrow]);
-
-  function startExpertResize(event: PointerEvent<HTMLDivElement>) {
-    const panel = expertRef.current;
-    if (event.button !== 0 || !panel || endResize.current) return;
-    event.preventDefault();
-    const handle = event.currentTarget;
-    handle.focus({ preventScroll: true });
-    const startX = event.clientX;
-    const startWidth = panel.getBoundingClientRect().width;
-    let width = startWidth;
-    endResize.current = beginPointerDragSession({
-      pointerId: event.pointerId,
-      target: handle,
-      cursor: "col-resize",
-      onMove: (clientX) => {
-        width = clampExpertWidth(startWidth + startX - clientX);
-        panel.style.flexBasis = `${width}px`;
-        handle.setAttribute("aria-valuenow", String(Math.round(width)));
-      },
-      onEnd: () => {
-        endResize.current = null;
-        if (width !== startWidth) setExpertWidth(width);
-      },
-    });
-  }
-
-  function resizeExpertWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
-    const steps: Record<string, number> = {
-      ArrowLeft: displayedExpertWidth + 24,
-      ArrowRight: displayedExpertWidth - 24,
-      Home: minExpertWidth,
-      End: maxExpertWidth,
-    };
-    if (!Object.hasOwn(steps, event.key)) return;
-    event.preventDefault();
-    setExpertWidth(clampExpertWidth(steps[event.key]));
-  }
-
+  const resize = useBoardPanelResize(showEditor && !narrow);
   const resizeLabel = t("amoeba.versions.resizeExpertPanel");
   const showRunning = running && selected !== BUILTIN;
   const displayedId = showRunning ? running.version.id : BUILTIN;
@@ -593,7 +542,7 @@ function BoardEditor() {
             }
           />
         )}
-      <div className={styles.body} ref={bodyRef}>
+      <div className={styles.body} ref={resize.workspace}>
         <div className={styles.board}>
           {accessError ? (
             <Alert
@@ -633,31 +582,20 @@ function BoardEditor() {
         {showEditor && !narrow && (
           <div
             className={styles.expertResize}
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
+            {...resize.separator}
             aria-label={resizeLabel}
             aria-controls="amoeba-board-expert"
-            aria-valuemin={minExpertWidth}
-            aria-valuemax={maxExpertWidth}
-            aria-valuenow={displayedExpertWidth}
             title={resizeLabel}
-            onPointerDown={startExpertResize}
-            onKeyDown={resizeExpertWithKeyboard}
           />
         )}
         {showEditor && (
           <aside
-            ref={expertRef}
+            ref={resize.panel}
             id="amoeba-board-expert"
             className={styles.expert}
             aria-label={editorName}
             hidden={narrow && !expertOpen}
-            style={
-              !narrow && bodyWidth
-                ? { flexBasis: displayedExpertWidth }
-                : undefined
-            }
+            style={!narrow ? resize.panelStyle : undefined}
           >
             {narrow && (
               <div className={styles.expertHeader}>

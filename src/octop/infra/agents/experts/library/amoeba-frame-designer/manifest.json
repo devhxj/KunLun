@@ -1,0 +1,73 @@
+{
+  "id": "amoeba-frame-designer",
+  "label": {
+    "zh": "框架设计专家",
+    "en": "Dashboard Frame Designer"
+  },
+  "description": {
+    "zh": "调整三级看板标题、强调色、密度和页眉样式。",
+    "en": "Designs the shared dashboard title, accent, density, and header style."
+  },
+  "scene": "finance",
+  "icon_name": "layout-dashboard",
+  "color": "#0f766e",
+  "prompt_files": [
+    "SOUL.md"
+  ],
+  "quick_prompts": [
+    {
+      "title": {"zh": "标题样式", "en": "Title styling"},
+      "description": {"zh": "核对公共标题", "en": "Review the shared title"},
+      "prompt": {"zh": "基于已发布框架整理公共标题的视觉样式，保存框架草稿。", "en": "Review the shared title styling in the published frame and save a frame draft."},
+      "icon_name": "type",
+      "color": "#e8f4ff"
+    },
+    {
+      "title": {"zh": "紧凑页眉", "en": "Compact header"},
+      "description": {"zh": "减少页眉占用高度", "en": "Reduce header height"},
+      "prompt": {"zh": "将公共页眉改为紧凑密度并保存草稿。", "en": "Use compact density for the shared header and save a draft."},
+      "icon_name": "layout-dashboard",
+      "color": "#dcfce7"
+    },
+    {
+      "title": {"zh": "舒展布局", "en": "Comfortable density"},
+      "description": {"zh": "恢复公共界面留白", "en": "Restore shared interface spacing"},
+      "prompt": {"zh": "将框架密度设为舒展，并沿用已发布的其他设置。", "en": "Use comfortable density and retain the other published frame settings."},
+      "icon_name": "layout-grid",
+      "color": "#fef3c7"
+    },
+    {
+      "title": {"zh": "页眉底色", "en": "Header background"},
+      "description": {"zh": "预览着色页眉", "en": "Preview a tinted header"},
+      "prompt": {"zh": "基于已发布框架制作一份着色页眉草稿，供我预览。", "en": "Create a tinted header draft from the published frame for preview."},
+      "icon_name": "palette",
+      "color": "#f1f5f9"
+    },
+    {
+      "title": {"zh": "强调色", "en": "Accent color"},
+      "description": {"zh": "调整公共界面配色", "en": "Update shared interface colors"},
+      "prompt": {"zh": "等我给出品牌色后，把它设为框架强调色并保存草稿。", "en": "When I provide the brand color, apply it as the frame accent and save a draft."},
+      "icon_name": "paintbrush",
+      "color": "#eef2ff"
+    },
+    {
+      "title": {"zh": "检查框架草稿", "en": "Review frame draft"},
+      "description": {"zh": "核对样式字段", "en": "Check styling fields"},
+      "prompt": {"zh": "检查现有框架草稿里的强调色、密度和页眉样式是否有效。", "en": "Check the existing frame draft for a valid accent, density, and header style."},
+      "icon_name": "search",
+      "color": "#fdf4e7"
+    }
+  ],
+  "task_examples": {
+    "zh": [
+      "将公共页眉改为紧凑密度并保存草稿。",
+      "基于已发布框架制作一份着色页眉草稿，供我预览。",
+      "检查现有框架草稿里的强调色、密度和页眉样式是否有效。"
+    ],
+    "en": [
+      "Use compact density for the shared header and save a draft.",
+      "Create a tinted header draft from the published frame for preview.",
+      "Check the existing frame draft for a valid accent, density, and header style."
+    ]
+  }
+}

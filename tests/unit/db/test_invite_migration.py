@@ -101,7 +101,7 @@ def _assert_invite_migration_repairs_folded_columns(db: DatabasePool, *, capped:
             == 1234
         )
         conn.execute("SELECT contributed FROM threads LIMIT 1")
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 39
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 41
         columns = {
             column[0] for column in conn.execute("SELECT * FROM user_invites LIMIT 0").description
         }

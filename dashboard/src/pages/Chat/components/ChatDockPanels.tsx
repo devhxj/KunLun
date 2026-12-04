@@ -1,6 +1,7 @@
 import cx from "classnames";
 
 import type { PanelMode } from "../../../components/BrowserWorkspace";
+import type { DesignVersion } from "../../../api/modules/amoebaDesign";
 import type { DisplayEnvironment } from "../../../api/types/browser";
 import type { DockTab, DockTabId } from "../hooks/useChatDockPanel";
 import styles from "../index.module.less";
@@ -22,6 +23,9 @@ interface ChatDockPanelsProps {
   onOpenFile: (path: string, agentId?: string | null) => void;
   onBoardVersionSubmitted?: (id: string, path?: string) => void;
   onOpenGitHistory?: () => void;
+  onDesignDraftCreated?: (draft: DesignVersion) => void;
+  boundDesignPath?: string | null;
+  onSubmitBoundDesign?: (path: string) => Promise<void>;
   browserEnvironment: DisplayEnvironment;
   bridgeConnectionId?: string | null;
   threadId?: string | null;
@@ -61,6 +65,9 @@ export default function ChatDockPanels({
   onOpenFile,
   onBoardVersionSubmitted,
   onOpenGitHistory,
+  onDesignDraftCreated,
+  boundDesignPath,
+  onSubmitBoundDesign,
   browserEnvironment,
   bridgeConnectionId = null,
   threadId = null,
@@ -102,6 +109,9 @@ export default function ChatDockPanels({
       onOpenFile={onOpenFile}
       onBoardVersionSubmitted={onBoardVersionSubmitted}
       onOpenGitHistory={onOpenGitHistory}
+      onDesignDraftCreated={onDesignDraftCreated}
+      boundDesignPath={boundDesignPath}
+      onSubmitBoundDesign={onSubmitBoundDesign}
       browserEnvironment={browserEnvironment}
       bridgeConnectionId={bridgeConnectionId}
       threadId={threadId}

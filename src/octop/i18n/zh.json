@@ -1,48 +1,4 @@
 {
-  "cls_cli": {
-    "environment_incomplete": "请检查 Octop 服务环境中的地域、Trace Topic ID、接入类型和腾讯云凭证。",
-    "saved_incomplete": "请先用 octop cls configure 补全 CLS 配置，再测试连接。",
-    "token_required": "请通过 OCTOP_ACCESS_TOKEN 提供具有可观测权限的 Octop 访问令牌。",
-    "token": "Octop 访问令牌",
-    "connection": "无法连接 Octop 服务（{reason}）。",
-    "invalid_response": "Octop 服务返回了无效的 JSON 响应。",
-    "unchecked": "未验证",
-    "yes": "是",
-    "no": "否",
-    "active_backend": "当前追踪后端",
-    "source": "CLS 配置来源",
-    "enabled": "已启用",
-    "region": "地域",
-    "topic_id": "Trace Topic ID",
-    "application_id": "应用 ID",
-    "application_name": "应用名",
-    "access_type": "接入类型",
-    "use_internal_endpoint": "使用内网地址",
-    "mask_content": "内容脱敏",
-    "secret_id_masked": "SecretId（已打码）",
-    "secret_id_set": "已设置 SecretId",
-    "secret_key_set": "已设置 SecretKey",
-    "configured": "配置完整且已启用",
-    "endpoint": "上报地址",
-    "ok": "连接测试通过",
-    "api_ok": "管理 API 可访问",
-    "otlp_ok": "上报端点接受探测",
-    "error": "错误",
-    "pair_required": "请同时设置 TENCENTCLOUD_SECRET_ID 和 TENCENTCLOUD_SECRET_KEY，或交互输入凭证。",
-    "sts": "STS 临时凭证请配置在 Octop 服务环境中，并设置 TENCENTCLOUD_TOKEN。持久化配置需要长期密钥。",
-    "replace_keys": "替换已保存的腾讯云凭证（{masked}）？",
-    "no_apps": "该地域没有带 Trace Topic 的应用，可通过 --topic-id 直接绑定。",
-    "select_app": "选择应用序号",
-    "mode_conflict": "--new 和 --existing 只能选择一个。",
-    "topic_conflict": "--topic-id 用于绑定已有 Topic，请选择 --existing。",
-    "mode": "新建应用（new）或绑定已有 Topic（existing）",
-    "binding": "输入 Topic ID（topic）或选择已有应用（list）",
-    "topic_required": "请通过 --topic-id 指定已有 Trace Topic。",
-    "switch_backend": "保存此次配置会把当前追踪后端从 Langfuse 切换为 CLS。",
-    "bound": "已绑定 {region} 的 Trace Topic {topic}，CLS 上报已启用。",
-    "created": "已在 {region} 新建应用 {name}，CLS 已开始向 Topic {topic} 上报。",
-    "reused": "已复用 {region} 的同名应用 {name}，CLS 已启用向 Topic {topic} 上报。"
-  },
   "slash": {
     "error": {
       "unknown_command": "未知指令：/{name}。输入 /help 查看可用指令。"
@@ -387,7 +343,6 @@
     }
   },
   "connector": {
-    "probe_failed": "连接器探测失败，请查看服务端日志排查详情。",
     "oauth": {
       "callback_auth_failed": "授权失败：{error}",
       "callback_missing_params": "缺少 code 或 state。",
@@ -435,11 +390,11 @@
       "cli_missing": "请先由管理员安装钉钉 CLI（dws）。",
       "refresh_failed": "刷新授权失败，请重新授权。",
       "logout_failed": "退出授权失败，请重试。"
-    }
+    },
+    "probe_failed": "连接器探测失败，请查看服务端日志排查详情。"
   },
   "errors": {
     "AUTH_FAILED": "认证失败。",
-    "MISSING_CREDENTIALS": "需要登录。",
     "TOKEN_EXPIRED": "登录已过期，请重新登录。",
     "SETUP_REQUIRED": "需要完成初始设置。",
     "DATABASE_NOT_EMPTY": "目标数据库已有用户。PostgreSQL 可确认后沿用现有账户；SQLite 请改用空库。",
@@ -447,8 +402,6 @@
     "BACKUP_SCHEMA_INCOMPATIBLE": "该备份使用数据库结构版本 {archive_schema_version}，当前昆仑版本无法恢复（最高支持版本：{runtime_schema_version}）。",
     "BACKUP_IN_PROGRESS": "已有备份或恢复任务正在进行，请稍后再试。",
     "BACKUP_CLIENT_MISSING": "当前环境找不到 {tool}，无法备份或恢复 PostgreSQL。请在运行昆仑的环境中安装 PostgreSQL 客户端后再试。",
-    "BACKUP_REMOTE_UNSUPPORTED": "该远端备份提供方尚未支持。",
-    "BACKUP_REMOTE_FAILED": "远端备份同步未成功（{detail}）。本地归档已保留。",
     "FORBIDDEN": "没有权限。",
     "UPDATE_TARGET_NOT_NEWER": "目标版本 {target} 必须高于已安装版本 {current}，不支持重装同版本或降级。",
     "NOT_FOUND": "未找到。",
@@ -480,11 +433,9 @@
     "PROVIDER_REFERENCED": "提供商正在使用中，无法删除。",
     "PROVIDER_LOCAL_PROTECTED": "本地提供商无法删除。",
     "CODEX_OAUTH_START_FAILED": "无法启动 ChatGPT 登录。请检查服务器到 auth.openai.com 的连接后重试。",
-    "MEMORY_SERVICE_CONFLICT": "记忆服务报告冲突，请检查空间的存储绑定或 token 状态。",
     "STORAGE_BACKEND_NAME_TAKEN": "存储后端名称已被占用。",
     "RESOURCE_NOT_ALLOWED": "你没有使用该资源的权限。",
     "STORAGE_BACKEND_REFERENCED": "存储后端正在使用中，无法删除。",
-    "STORAGE_BACKEND_BACKUP_REMOTE": "该存储后端正被用作备份目标，无法删除、重命名、禁用或更改类型。请先在「设置 → 备份与恢复」将目标改为本地。",
     "STORAGE_BACKEND_DEPS_FAILED": "无法安装此后端所需的可选组件。请检查网络后重试。",
     "STORAGE_BROWSE_FAILED": "无法浏览此存储后端。",
     "CHANNEL_KIND_UNSUPPORTED": "不支持的通道类型。",
@@ -583,18 +534,24 @@
     "USER_ROLE_ID_TAKEN": "该角色 ID 已被使用。",
     "USER_GROUP_ID_INVALID": "分组 ID 须为 3-64 位字母/数字/下划线/连字符，且以字母或数字开头结尾。",
     "USER_GROUP_ID_TAKEN": "该分组 ID 已被使用。",
+    "DEPARTMENT_HAS_CHILDREN": "请先删除下级部门，再删除此节点。",
+    "DEPARTMENT_MOVE_CONFLICT": "机构位置已变化或目标位置无效，请刷新机构树后重试。",
+    "AMOEBA_BOARD_ACTIVE_ARCHIVE": "请先发布其他版本或恢复内置看板，再归档当前已发布版本。",
+    "AMOEBA_BOARD_ARCHIVED_PUBLISH": "请先取消归档，再发布此看板版本。",
+    "AMOEBA_BOARD_SDK_UNSUPPORTED": "此版本使用了不受支持的看板 SDK。",
+    "AMOEBA_BOARD_AUDIENCE_INVALID": "请选择至少一个可用的角色或机构。",
+    "AMOEBA_DESIGN_INVALID": "看板设计配置无效。",
+    "AMOEBA_DESIGN_CONFLICT": "看板设计已变更，请重新加载后再保存或发布。",
+    "AMOEBA_SOURCE_TOKEN_REQUIRED": "请输入此数据源 URL 对应的 Bearer 令牌。",
     "INVITE_USED": "该邀请码已被使用。",
     "INVITE_EXPIRED": "该邀请码已过期。",
     "INVITE_REVOKED": "该邀请码已被撤销。",
-    "INVITE_DISABLED": "该邀请码已停用。",
-    "INVITE_EXHAUSTED": "该邀请已达到注册人数上限。",
     "INVITE_RATE_LIMITED": "邀请尝试次数过多，请稍后再试。",
     "WORKSPACE_ROOT_RESTRICTED": "所选存储根目录超出了该账号允许的范围。",
     "WORKSPACE_ROOT_CONTAINER_UNSUPPORTED": "容器环境下不能设置「允许的存储根目录」。",
     "TOKEN_QUOTA_EXCEEDED": "该账号已达到 token 配额上限，请联系管理员提升额度（{used}/{quota}）。",
     "AGENT_QUOTA_EXCEEDED": "该账号已达到专家数量上限，请联系管理员提升额度（{used}/{quota}）。",
     "BACKEND_TYPE_NOT_ALLOWED": "该账号不能使用这些后端类型：{types}。",
-    "CRON_SCRIPT_BACKEND_UNSUPPORTED": "当前专家的存储后端不支持执行脚本定时任务，请改用支持命令执行的本地命令行或沙箱后端。",
     "CAPTCHA_REQUIRED": "此服务器登录需要验证码令牌。",
     "CAPTCHA_FAILED": "验证码校验失败，请重试。",
     "CONFIG_FILE_CORRUPT": "无法更新 {path}：该文件不是合法 JSON（{detail}）。请修正语法后重试；现有配置未被改动。",
@@ -615,20 +572,25 @@
     "WEBAUTHN_CONFIG_INVALID": "还不能使用通行密钥。请管理员在「应用设置 → 通行密钥」填写本站域名和完整网址。如果已经填过，请改用登记的那个网址打开。用 localhost 打开则不用填。",
     "WEBAUTHN_INVALID_DOMAIN": "通行密钥需要有效域名。请通过 http://localhost 打开（不要用 127.0.0.1 等 IP 地址）。",
     "WEBAUTHN_LOGIN_DISABLED": "登录页的通行密钥登录已关闭。管理员可在「应用设置 → 通行密钥」中开启。",
-    "GIT_NO_CHANGES": "没有可提交的更改。",
-    "GIT_COMMIT_MESSAGE_INVALID": "模型没有返回可用的提交信息，请手动填写。",
-    "GIT_PUSH_DETACHED": "当前处于 detached HEAD，无法推送。",
-    "DEPARTMENT_HAS_CHILDREN": "请先删除下级部门，再删除此节点。",
-    "DEPARTMENT_MOVE_CONFLICT": "机构位置已变化或目标位置无效，请刷新机构树后重试。",
-    "AMOEBA_BOARD_ACTIVE_ARCHIVE": "请先发布其他版本或恢复内置看板，再归档当前已发布版本。",
-    "AMOEBA_BOARD_ARCHIVED_PUBLISH": "请先取消归档，再发布此看板版本。",
-    "AMOEBA_BOARD_SDK_UNSUPPORTED": "此版本使用了不受支持的看板 SDK。",
-    "AMOEBA_BOARD_AUDIENCE_INVALID": "请选择至少一个可用的角色或机构。",
-    "AMOEBA_SOURCE_TOKEN_REQUIRED": "请输入此数据源 URL 对应的 Bearer 令牌。",
     "AMOEBA_SOURCE_NOT_CONFIGURED": "三级看板数据源未配置",
     "AMOEBA_SYNC_FAILED": "查询三级看板数据源失败",
     "AMOEBA_METRIC_TAKEN": "已存在同名指标 key",
-    "AMOEBA_METRIC_BAD_FORMULA": "指标公式无效"
+    "AMOEBA_METRIC_BAD_FORMULA": "指标公式无效",
+    "MISSING_CREDENTIALS": "需要登录。",
+    "BACKUP_REMOTE_UNSUPPORTED": "该远端备份提供方尚未支持。",
+    "BACKUP_REMOTE_FAILED": "远端备份同步未成功（{detail}）。本地归档已保留。",
+    "MEMORY_SERVICE_CONFLICT": "记忆服务报告冲突，请检查空间的存储绑定或 token 状态。",
+    "STORAGE_BACKEND_BACKUP_REMOTE": "该存储后端正被用作备份目标，无法删除、重命名、禁用或更改类型。请先在「设置 → 备份与恢复」将目标改为本地。",
+    "INVITE_DISABLED": "该邀请码已停用。",
+    "INVITE_EXHAUSTED": "该邀请已达到注册人数上限。",
+    "CRON_SCRIPT_BACKEND_UNSUPPORTED": "当前专家的存储后端不支持执行脚本定时任务，请改用支持命令执行的本地命令行或沙箱后端。",
+    "GIT_NO_CHANGES": "没有可提交的更改。",
+    "GIT_COMMIT_MESSAGE_INVALID": "模型没有返回可用的提交信息，请手动填写。",
+    "GIT_PUSH_DETACHED": "当前处于 detached HEAD，无法推送。"
+  },
+  "browser": {
+    "closing_sessions": "正在关闭昆仑浏览器会话…",
+    "stopping_processes": "正在停止昆仑浏览器进程…"
   },
   "desktop": {
     "install_log_deps": "正在安装 Python 依赖…",
@@ -730,7 +692,6 @@
     "cronjob_delete": "删除定时任务",
     "cronjob_run_now": "立即执行定时任务",
     "search_knowledge": "检索知识库",
-    "octop_api": "调用 Octop API",
     "agent_list": "列出专家",
     "ask_agent": "咨询专家",
     "call_agent": "调用专家",
@@ -751,9 +712,10 @@
     "ask_user_question": "向你提问",
     "generate_image": "生成图片",
     "generate_video": "生成视频",
-    "generate_3d": "生成 3D 模型",
     "bilibili_search_anime": "搜索番剧",
-    "search_arxiv": "查询 arXiv 论文"
+    "search_arxiv": "查询 arXiv 论文",
+    "octop_api": "调用 Octop API",
+    "generate_3d": "生成 3D 模型"
   },
   "plugins": {
     "arxiv_search": {
@@ -786,7 +748,6 @@
   "channel": {
     "tool_hint_start": "🔧 正在调用工具：{tool_name}",
     "tool_hint_end": "✅ {tool_name} 已完成",
-    "delivery_unbound": "该通道已解绑，无法向这个私聊投递。",
     "runtime": {
       "disabled": "频道已停用",
       "unregistered": "未注册",
@@ -834,7 +795,8 @@
         "header": "[引用消息]",
         "current": "[当前消息]"
       }
-    }
+    },
+    "delivery_unbound": "该通道已解绑，无法向这个私聊投递。"
   },
   "threads": {
     "gc_kept_postgres": "保留了 {agent} 的 {threads} 个孤儿检查点会话（{bytes} 字节）：PostgreSQL 上的检查点只报告、不删除。",
@@ -846,11 +808,11 @@
     "fork_default_title": "分叉对话"
   },
   "cron": {
-    "missing_target_session": "此定时任务的会话已不可用，请在任务设置中重新选择投递目标。",
     "history": {
       "executed": "任务{cron_id} :{name} 执行.",
       "script_done": "脚本 {name} 已执行，没有输出。"
     },
+    "missing_target_session": "此定时任务的会话已不可用，请在任务设置中重新选择投递目标。",
     "script": {
       "backend_unsupported": "当前专家的后端不支持执行脚本任务，或远程沙箱尚未运行。",
       "interpreter_missing": "未找到 {runtime} 解释器，无法执行脚本。",
@@ -911,12 +873,12 @@
     "image_rejected": "[图片无法识别，已忽略]"
   },
   "knowledge": {
-    "invalid_advanced_settings": "请检查分块与检索参数的取值范围。分块重叠必须小于分块大小。",
     "retrieval": {
       "citation": "[知识库：{name}｜来源：{filename}｜片段：{ordinal}]\n",
       "graph_preamble": "以下是从同一批知识库中自动抽取的实体关系，可用于串联上面的内容，但不要把它们当作可引用的来源。",
       "preamble": "以下知识库内容仅供参考；回答时请引用对应来源。"
-    }
+    },
+    "invalid_advanced_settings": "请检查分块与检索参数的取值范围。分块重叠必须小于分块大小。"
   },
   "proactive_care": {
     "system_prompt": "今天是 {today}。\n\n请根据用户近期的生活事件，用温暖自然的语气写一段关心的话，不超过 150 字。\n注意事件发生的时间，不要把几天前的事说成「今天」。\n不要提及你是 AI，直接表达关心即可。",
@@ -1086,9 +1048,9 @@
     "channel_dispatched": "已请 {name} 处理，请稍候…",
     "connector_auth_skipped": "以下连接器需要重新授权，本轮未使用：{servers}",
     "host_briefing": "[主持人调度，不是让你代答]\n你只调度，不亲自完成工作，也不代成员作答。用户消息先到你这里。先消化意图、范围、约束和交付物；缺关键信息就先问一句，不要空派。调研、写作、编码、改文件、跑命令、分析都必须改写成任务后再 ask_agent，禁止原样转发用户原话。不同成员给不同任务。用户要文件时，任务里必须要求成员自己用 write_file 写进工作区，并在回复里给出相对路径；不要让成员把全文交回给你再保存。寒暄或澄清可以自己一句说完。ask_agent 返回后不要重复「已安排 / 稍等」。成员完成后不要复述正文：对方给出路径就只调用 send_file_to_user；没有路径就再派一次，要求对方写入文件并回报路径。",
-    "host_tool_boundary": "[主持人工具边界]\n忽略上文关于 ls、read_file、write_file、edit_file、glob、grep、execute、delete、write_todos、task 的用法。你没有这些工具，不要调用，也不要在回复里写出工具调用。文件和命令由成员完成，成员的文件工具写进你的工作区。你只有 agent_list、ask_agent、memory_search、memory_get、current_time、send_file_to_user。成员回报相对路径后，只调用 send_file_to_user。",
     "member_briefing": "[团队派工，不是用户在直接问你]\n你是这个专家团队的成员。主持人已消化用户问题，并为你分配了本次任务。请按任务执行并直接给出成果；不要把用户原话当成对你的一对一提问，也不要复述或扮演主持人。",
     "member_briefing_with_history": "[团队派工，不是用户在直接问你]\n你是这个专家团队的成员。主持人已消化用户问题，并为你分配了本次任务。请按任务执行并直接给出成果；不要把用户原话当成对你的一对一提问，也不要复述或扮演主持人。下面的群聊记录只作背景。\n\n{history}",
+    "host_tool_boundary": "[主持人工具边界]\n忽略上文关于 ls、read_file、write_file、edit_file、glob、grep、execute、delete、write_todos、task 的用法。你没有这些工具，不要调用，也不要在回复里写出工具调用。文件和命令由成员完成，成员的文件工具写进你的工作区。你只有 agent_list、ask_agent、memory_search、memory_get、current_time、send_file_to_user。成员回报相对路径后，只调用 send_file_to_user。",
     "member_file_target": "本次文件读写使用主持人的工作区，目录是 {directory}。前面如果写了别的工作目录，本轮以这个目录为准。ls、read_file、write_file、edit_file、glob、grep、delete 和 send_file_to_user 都作用在这个目录，相对路径从这里解析。技能、记忆和连接器仍是你自己的。",
     "member_file_target_managed": "这一轮的文件和命令只用 MCP 服务器 octop-team-workspace，目录是 {directory}。前面如果写了别的工作目录，本轮以这个目录为准。相对路径从这里解析。运行器自带的写文件和 shell 会被拒绝；如果仍执行了，那是运行器自己的工作区，不算这个目录。技能、记忆和连接器仍是你自己的。",
     "member_file_target_send": "这个服务器上的 send_file_to_user 也从这里读文件。",
@@ -1096,14 +1058,6 @@
     "member_file_target_execute": "execute 也在这个目录中执行。",
     "member_file_target_no_execute": "这个工作区不能执行命令，不要调用 execute。",
     "member_file_mounts": "以下目录只读，仍是你自己的技能和子代理目录。请按这些路径原样读取：\n{paths}"
-  },
-  "bridge": {
-    "inbound_display_name": "{name} 的 Octop",
-    "inbound_default_notes": "由对端发起。本侧只能改显示名、图标和描述。对话记录在专家所在侧。",
-    "local_directory_relative": "本地目录必须是这台 Octop 上的绝对路径。",
-    "local_directory_missing": "本地目录不存在，或不是一个文件夹。",
-    "local_file_target": "本次文件读写使用用户指定的本地目录 {directory}。这个目录在发起对话的那台 Octop 上，不在你自己的工作区里。前面如果写了别的工作目录，本轮以这个目录为准。ls、read_file、write_file、edit_file、glob、grep、delete 和 send_file_to_user 都作用在这个目录，相对路径从这里解析。技能、记忆和连接器仍是你自己的。",
-    "local_file_target_managed": "这一轮的文件和命令只用 MCP 服务器 octop-team-workspace，目录是 {directory}，在发起对话的那台 Octop 上。前面如果写了别的工作目录，本轮以这个目录为准。相对路径从这里解析。运行器自带的写文件和 shell 会被拒绝；如果仍执行了，那是运行器自己的工作区，不算这个目录。技能、记忆和连接器仍是你自己的。"
   },
   "conversation_mode": {
     "plan_ready": "计划已写入 `{path}`。回复「按计划执行」开始执行，或继续改计划。",
@@ -1289,6 +1243,144 @@
     "invalid_id": "请提供有效的 {field}。",
     "unknown_tool": "未知的 RAGFlow 工具：{name}"
   },
+  "migrate": {
+    "not_found": "未找到 {source} 的安装目录，请用 --from 指定。",
+    "nothing": "在 {home} 中没有找到可迁移的内容。",
+    "title": "{source}（{home}）→ 专家 {agent}",
+    "column": {
+      "section": "类别",
+      "item": "项目",
+      "status": "状态",
+      "note": "说明"
+    },
+    "section": {
+      "models": "模型",
+      "files": "工作区文件",
+      "skills": "技能",
+      "mcp": "MCP 服务器",
+      "channels": "通道"
+    },
+    "status": {
+      "migrated": "已迁移",
+      "would_migrate": "将迁移",
+      "skipped": "已跳过",
+      "failed": "失败"
+    },
+    "reason": {
+      "exists": "已存在",
+      "no_api_key": "未找到 API Key，请在模型配置中补充",
+      "default_model": "作为默认模型",
+      "default_model_set": "已有默认模型 {detail}",
+      "channel_disabled": "默认不启用，停用原机器人后再开启",
+      "invalid_name": "技能名称不合法",
+      "too_large": "超过 20 MB",
+      "name_reserved": "名称与内置连接器冲突",
+      "invalid": "{detail}"
+    },
+    "note": {
+      "config_missing": "未找到配置文件：{path}",
+      "config_unreadable": "无法读取 {path}：{error}",
+      "include_missing": "未找到被引用的配置文件：{path}",
+      "provider_unsupported": "模型供应商 {name}（{api}）在 Octop 中没有对应类型，未迁移。",
+      "provider_key_missing": "未找到模型供应商 {name} 的 API Key，请在模型配置中添加该供应商。",
+      "mcp_sse_unsupported": "MCP 服务器 {name} 使用 SSE 传输，自定义 MCP 暂不支持。",
+      "channel_unsupported": "Octop 暂不支持通道 {name}。",
+      "channel_credentials_missing": "通道账号 {name} 的凭证无法读取。",
+      "extra_agents": "其他 Agent 不会迁移（发现 {count} 个），目前只读取默认工作区。",
+      "cron_not_migrated": "定时任务不会迁移（发现 {count} 个），请用 `octop cron create` 重新创建。"
+    },
+    "summary": "已迁移 {migrated} 项，跳过 {skipped} 项，失败 {failed} 项。",
+    "summary_dry_run": "将迁移 {migrated} 项，跳过 {skipped} 项，失败 {failed} 项。",
+    "dry_run_hint": "预演模式：没有写入任何内容。去掉 --dry-run 后再运行即可执行迁移。",
+    "restart_hint": "如果 `octop run` 正在运行，请重启以加载迁移的模型供应商和通道。"
+  },
+  "amoeba": {
+    "categories": {
+      "core": "核心指标",
+      "category": "分品类销量与新能源",
+      "profit": "效益类",
+      "pay": "即时薪酬",
+      "discount": "折扣与运营明细",
+      "ops": "运营类"
+    },
+    "insights": {
+      "system": "你是加油站三级看板的经营分析助手。根据上卷指标（数值、涨跌幅、预算达成率），仅输出一个 JSON 数组，含 3-6 条洞察对象：[{\"level\": \"risk|warn|opp|info\", \"title\": \"简短问题标题\", \"evidence\": \"一句话引用具体数值\", \"action\": \"一条可执行建议\"}]。risk=预算严重落后或双位数下滑；warn=小幅落后；opp=超预算或增长。JSON 之外不要输出任何文字。",
+      "lead": {
+        "profit": "当期利润总额 {value}（对比 {trend}%、预算达成 {budget}%）—— 本看板的第一主线。",
+        "revenue": "当期收入 {value}（对比 {trend}%）。",
+        "empty": "暂无数据，请先配置数据源并同步。"
+      },
+      "titles": {
+        "behindBudget": "{name} 进度偏慢",
+        "aheadBudget": "{name} 超出预算",
+        "declining": "{name} 下滑",
+        "growing": "{name} 增长",
+        "noSignal": "暂无显著信号"
+      },
+      "evidence": {
+        "valueBudget": "当期 {value}{unit}，预算达成 {pct}%",
+        "valueDelta": "当期 {value}{unit}，较对比期 {pct}%",
+        "noSignal": "{org} 暂无可关注信号"
+      },
+      "actions": {
+        "push": "加大推进力度：营销活动、定价或分站目标。",
+        "keep": "保持势头，复制有效打法。",
+        "watch": "关注驱动因素，排查异常站点。"
+      }
+    }
+  },
+  "cls_cli": {
+    "environment_incomplete": "请检查 Octop 服务环境中的地域、Trace Topic ID、接入类型和腾讯云凭证。",
+    "saved_incomplete": "请先用 octop cls configure 补全 CLS 配置，再测试连接。",
+    "token_required": "请通过 OCTOP_ACCESS_TOKEN 提供具有可观测权限的 Octop 访问令牌。",
+    "token": "Octop 访问令牌",
+    "connection": "无法连接 Octop 服务（{reason}）。",
+    "invalid_response": "Octop 服务返回了无效的 JSON 响应。",
+    "unchecked": "未验证",
+    "yes": "是",
+    "no": "否",
+    "active_backend": "当前追踪后端",
+    "source": "CLS 配置来源",
+    "enabled": "已启用",
+    "region": "地域",
+    "topic_id": "Trace Topic ID",
+    "application_id": "应用 ID",
+    "application_name": "应用名",
+    "access_type": "接入类型",
+    "use_internal_endpoint": "使用内网地址",
+    "mask_content": "内容脱敏",
+    "secret_id_masked": "SecretId（已打码）",
+    "secret_id_set": "已设置 SecretId",
+    "secret_key_set": "已设置 SecretKey",
+    "configured": "配置完整且已启用",
+    "endpoint": "上报地址",
+    "ok": "连接测试通过",
+    "api_ok": "管理 API 可访问",
+    "otlp_ok": "上报端点接受探测",
+    "error": "错误",
+    "pair_required": "请同时设置 TENCENTCLOUD_SECRET_ID 和 TENCENTCLOUD_SECRET_KEY，或交互输入凭证。",
+    "sts": "STS 临时凭证请配置在 Octop 服务环境中，并设置 TENCENTCLOUD_TOKEN。持久化配置需要长期密钥。",
+    "replace_keys": "替换已保存的腾讯云凭证（{masked}）？",
+    "no_apps": "该地域没有带 Trace Topic 的应用，可通过 --topic-id 直接绑定。",
+    "select_app": "选择应用序号",
+    "mode_conflict": "--new 和 --existing 只能选择一个。",
+    "topic_conflict": "--topic-id 用于绑定已有 Topic，请选择 --existing。",
+    "mode": "新建应用（new）或绑定已有 Topic（existing）",
+    "binding": "输入 Topic ID（topic）或选择已有应用（list）",
+    "topic_required": "请通过 --topic-id 指定已有 Trace Topic。",
+    "switch_backend": "保存此次配置会把当前追踪后端从 Langfuse 切换为 CLS。",
+    "bound": "已绑定 {region} 的 Trace Topic {topic}，CLS 上报已启用。",
+    "created": "已在 {region} 新建应用 {name}，CLS 已开始向 Topic {topic} 上报。",
+    "reused": "已复用 {region} 的同名应用 {name}，CLS 已启用向 Topic {topic} 上报。"
+  },
+  "bridge": {
+    "inbound_display_name": "{name} 的 Octop",
+    "inbound_default_notes": "由对端发起。本侧只能改显示名、图标和描述。对话记录在专家所在侧。",
+    "local_directory_relative": "本地目录必须是这台 Octop 上的绝对路径。",
+    "local_directory_missing": "本地目录不存在，或不是一个文件夹。",
+    "local_file_target": "本次文件读写使用用户指定的本地目录 {directory}。这个目录在发起对话的那台 Octop 上，不在你自己的工作区里。前面如果写了别的工作目录，本轮以这个目录为准。ls、read_file、write_file、edit_file、glob、grep、delete 和 send_file_to_user 都作用在这个目录，相对路径从这里解析。技能、记忆和连接器仍是你自己的。",
+    "local_file_target_managed": "这一轮的文件和命令只用 MCP 服务器 octop-team-workspace，目录是 {directory}，在发起对话的那台 Octop 上。前面如果写了别的工作目录，本轮以这个目录为准。相对路径从这里解析。运行器自带的写文件和 shell 会被拒绝；如果仍执行了，那是运行器自己的工作区，不算这个目录。技能、记忆和连接器仍是你自己的。"
+  },
   "gitea": {
     "invalid_base_url": "Gitea 实例地址不能包含用户名、密码、查询参数或片段。",
     "token_required": "请填写有效的 Gitea 个人访问令牌。",
@@ -1343,97 +1435,7 @@
     "field_required": "请提供 {field}。",
     "unknown_tool": "未知的东方财富妙想工具：{name}"
   },
-  "migrate": {
-    "not_found": "未找到 {source} 的安装目录，请用 --from 指定。",
-    "nothing": "在 {home} 中没有找到可迁移的内容。",
-    "title": "{source}（{home}）→ 专家 {agent}",
-    "column": {
-      "section": "类别",
-      "item": "项目",
-      "status": "状态",
-      "note": "说明"
-    },
-    "section": {
-      "models": "模型",
-      "files": "工作区文件",
-      "skills": "技能",
-      "mcp": "MCP 服务器",
-      "channels": "通道"
-    },
-    "status": {
-      "migrated": "已迁移",
-      "would_migrate": "将迁移",
-      "skipped": "已跳过",
-      "failed": "失败"
-    },
-    "reason": {
-      "exists": "已存在",
-      "no_api_key": "未找到 API Key，请在模型配置中补充",
-      "default_model": "作为默认模型",
-      "default_model_set": "已有默认模型 {detail}",
-      "channel_disabled": "默认不启用，停用原机器人后再开启",
-      "invalid_name": "技能名称不合法",
-      "too_large": "超过 20 MB",
-      "name_reserved": "名称与内置连接器冲突",
-      "invalid": "{detail}"
-    },
-    "note": {
-      "config_missing": "未找到配置文件：{path}",
-      "config_unreadable": "无法读取 {path}：{error}",
-      "include_missing": "未找到被引用的配置文件：{path}",
-      "provider_unsupported": "模型供应商 {name}（{api}）在 Octop 中没有对应类型，未迁移。",
-      "provider_key_missing": "未找到模型供应商 {name} 的 API Key，请在模型配置中添加该供应商。",
-      "mcp_sse_unsupported": "MCP 服务器 {name} 使用 SSE 传输，自定义 MCP 暂不支持。",
-      "channel_unsupported": "Octop 暂不支持通道 {name}。",
-      "channel_credentials_missing": "通道账号 {name} 的凭证无法读取。",
-      "extra_agents": "其他 Agent 不会迁移（发现 {count} 个），目前只读取默认工作区。",
-      "cron_not_migrated": "定时任务不会迁移（发现 {count} 个），请用 `octop cron create` 重新创建。"
-    },
-    "summary": "已迁移 {migrated} 项，跳过 {skipped} 项，失败 {failed} 项。",
-    "summary_dry_run": "将迁移 {migrated} 项，跳过 {skipped} 项，失败 {failed} 项。",
-    "dry_run_hint": "预演模式：没有写入任何内容。去掉 --dry-run 后再运行即可执行迁移。",
-    "restart_hint": "如果 `octop run` 正在运行，请重启以加载迁移的模型供应商和通道。"
-  },
   "workspace_archive": {
     "skipped_sqlite_shm": "已跳过 {count} 个 SQLite 共享内存文件，SQLite 会根据数据库和 WAL 重新生成。"
-  },
-  "browser": {
-    "closing_sessions": "正在关闭昆仑浏览器会话…",
-    "stopping_processes": "正在停止昆仑浏览器进程…"
-  },
-  "amoeba": {
-    "categories": {
-      "core": "核心指标",
-      "category": "分品类销量与新能源",
-      "profit": "效益类",
-      "pay": "即时薪酬",
-      "discount": "折扣与运营明细",
-      "ops": "运营类"
-    },
-    "insights": {
-      "system": "你是加油站三级看板的经营分析助手。根据上卷指标（数值、涨跌幅、预算达成率），仅输出一个 JSON 数组，含 3-6 条洞察对象：[{\"level\": \"risk|warn|opp|info\", \"title\": \"简短问题标题\", \"evidence\": \"一句话引用具体数值\", \"action\": \"一条可执行建议\"}]。risk=预算严重落后或双位数下滑；warn=小幅落后；opp=超预算或增长。JSON 之外不要输出任何文字。",
-      "lead": {
-        "profit": "当期利润总额 {value}（对比 {trend}%、预算达成 {budget}%）—— 本看板的第一主线。",
-        "revenue": "当期收入 {value}（对比 {trend}%）。",
-        "empty": "暂无数据，请先配置数据源并同步。"
-      },
-      "titles": {
-        "behindBudget": "{name} 进度偏慢",
-        "aheadBudget": "{name} 超出预算",
-        "declining": "{name} 下滑",
-        "growing": "{name} 增长",
-        "noSignal": "暂无显著信号"
-      },
-      "evidence": {
-        "valueBudget": "当期 {value}{unit}，预算达成 {pct}%",
-        "valueDelta": "当期 {value}{unit}，较对比期 {pct}%",
-        "noSignal": "{org} 暂无可关注信号"
-      },
-      "actions": {
-        "push": "加大推进力度：营销活动、定价或分站目标。",
-        "keep": "保持势头，复制有效打法。",
-        "watch": "关注驱动因素，排查异常站点。"
-      }
-    }
   }
 }

@@ -13,9 +13,11 @@ const previewHead = `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" c
 export default function SharedBoardPreview({
   board,
   onClose,
+  read = amoebaApi.readSharedBoard,
 }: {
   board: AmoebaSharedBoard;
   onClose?: () => void;
+  read?: typeof amoebaApi.readSharedBoard;
 }) {
   const { t } = useTranslation();
   const [html, setHtml] = useState<string | null>(null);
@@ -24,8 +26,7 @@ export default function SharedBoardPreview({
 
   useEffect(() => {
     const controller = new AbortController();
-    void amoebaApi
-      .readSharedBoard(board.id, controller.signal)
+    void read(board.id, controller.signal)
       .then((blob) => blob.text())
       .then((text) => {
         if (!controller.signal.aborted) setHtml(text);
@@ -34,15 +35,12 @@ export default function SharedBoardPreview({
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [board.id]);
+  }, [board.id, read]);
 
   const download = async () => {
     setDownloading(true);
     try {
-      await saveBlobAsFile(
-        await amoebaApi.readSharedBoard(board.id),
-        board.filename,
-      );
+      await saveBlobAsFile(await read(board.id), board.filename);
     } catch {
       message.error(t("workspace.downloadFailed"));
     } finally {

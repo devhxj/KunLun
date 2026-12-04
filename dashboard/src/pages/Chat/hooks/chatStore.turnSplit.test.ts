@@ -108,7 +108,7 @@ class Socket {
       this.onopen?.();
     });
   }
-  send(_data: string) {}
+  send = vi.fn<(data: string) => void>();
   close() {
     this.readyState = 3;
     this.onclose?.();
@@ -117,6 +117,43 @@ class Socket {
     this.onmessage?.({ data: JSON.stringify(data) });
   }
 }
+
+it.each([
+  { label: "bound tab draft", draftId: "design-draft-1" },
+  { label: "legacy chat or frame expert", draftId: undefined },
+])("sends the design draft field only for a $label", async ({ draftId }) => {
+  Socket.instances = [];
+  vi.stubGlobal("WebSocket", Socket);
+  const sent = sendTurn(
+    SESSION,
+    "question",
+    "agent-1",
+    "",
+    undefined,
+    undefined,
+    undefined,
+    SESSION,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    draftId,
+  );
+  await Promise.resolve();
+  const socket = Socket.instances[0];
+  expect(socket).toBeDefined();
+  const payload = JSON.parse(socket.send.mock.calls[0][0]);
+  expect(payload).toMatchObject({ type: "user_turn", thread_id: SESSION });
+  if (draftId) expect(payload.design_draft_id).toBe(draftId);
+  else expect(payload).not.toHaveProperty("design_draft_id");
+  socket.frame({ type: "done" });
+  await sent;
+});
 
 it("blocks another user while a shared turn is running and drops a rejected send", async () => {
   Socket.instances = [];

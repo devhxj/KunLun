@@ -11,6 +11,7 @@ USER_TURN_WS_KEYS = frozenset(
         "text",
         "session_key",
         "thread_id",
+        "design_draft_id",
         "model",
         "default_model",
         "reasoning_mode",

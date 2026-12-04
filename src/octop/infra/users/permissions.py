@@ -62,7 +62,16 @@ PERMISSIONS: dict[str, PermissionDef] = {
     "token_usage": _p("token_usage", "nav", "Token 统计", "Token usage"),
     "amoeba": _p("amoeba", "nav", "三级看板", "Three-level dashboard"),
     "amoeba_edit": _p(
-        "amoeba_edit", "business", "看板编辑（含发布）", "Edit and publish dashboards"
+        "amoeba_edit", "business", "旧版整板编辑（含发布）", "Edit and publish legacy dashboards"
+    ),
+    "amoeba_frame_design": _p(
+        "amoeba_frame_design",
+        "business",
+        "框架设计（含发布）",
+        "Design and publish the dashboard frame",
+    ),
+    "amoeba_tab_manage": _p(
+        "amoeba_tab_manage", "business", "页签管理与授权", "Manage dashboard tabs and grants"
     ),
     # --- settings (nav.settings) — listed & default-selected for new users ---
     # Personalization tabs. ``channels`` is also a sidebar item; the rest are
@@ -521,7 +530,11 @@ def expand_permission_grants(keys: list[str]) -> list[str]:
 def _access_grants(user: PermissionUser) -> list[str]:
     """Editors can also use the board as viewers. Keep stored grants independently revocable."""
     grants = user.permissions or []
-    if "amoeba_edit" in grants and "amoeba" not in grants:
+    if "amoeba" not in grants and {
+        "amoeba_edit",
+        "amoeba_frame_design",
+        "amoeba_tab_manage",
+    }.intersection(grants):
         return [*grants, "amoeba"]
     return grants
 

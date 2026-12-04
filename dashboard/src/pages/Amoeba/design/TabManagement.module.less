@@ -1,0 +1,112 @@
+.sections {
+  display: grid;
+  gap: 24px;
+}
+
+.section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.layout {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.layout > :first-child {
+  padding-block-end: 20px;
+  border-block-end: 1px solid var(--fn-border-primary, #e5e5e5);
+}
+
+.grants {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+.chips {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chips li {
+  max-inline-size: 100%;
+  border-radius: 24px;
+}
+
+.chips li[data-drop="true"] {
+  outline: 2px solid var(--ant-color-primary, #a43b34);
+  outline-offset: 2px;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.selector {
+  height: auto;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.selector[draggable="true"] {
+  cursor: grab;
+}
+
+.selector svg {
+  flex-shrink: 0;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.row > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.control > input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.control > .principalSelect {
+  flex: 1 1 150px;
+  min-inline-size: 0;
+}
+
+.switch {
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .grants {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

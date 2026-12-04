@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -262,13 +263,27 @@ async def prepare_dashboard_turn(
     row = require_agent_row(agent_id, user=user, as_user=None, server=server)
     default_model = (row.default_model or "").strip() or None
 
-    mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=turn.mcp_servers)
-    skills = await validate_chat_skills(
-        server,
-        agent_id=agent_id,
-        user=user,
-        names=turn.skills,
-    )
+    from octop.infra.agents.experts.amoeba_design import design_expert_target  # noqa: PLC0415
+
+    design_target = design_expert_target(row)
+    design_expert = design_target is not None
+    tab_design = design_target is not None and design_target != "frame"
+    if tab_design and not turn.design_draft_id:
+        raise OctopError(ErrorCode.AMOEBA_DESIGN_INVALID, "tab expert requires a design draft")
+    mcp_servers: list[str] | None
+    skills: list[str] | None
+    if design_expert:
+        mcp_servers, skills = [], []
+    else:
+        mcp_servers = await validate_chat_mcp_servers(
+            server, user_id=user.id, names=turn.mcp_servers
+        )
+        skills = await validate_chat_skills(
+            server,
+            agent_id=agent_id,
+            user=user,
+            names=turn.skills,
+        )
     from octop.infra.agents.managed import is_managed_agent  # noqa: PLC0415
 
     if mcp_servers and not is_managed_agent(row):
@@ -304,6 +319,25 @@ async def prepare_dashboard_turn(
         thread_id=turn.thread_id,
         session_key=turn.session_key,
     )
+    if design_target is not None and tab_design and turn.design_draft_id:
+        from octop.infra.amoeba.design import AmoebaDesign  # noqa: PLC0415
+
+        thread = thread_registry.get_thread(thread_id)
+        if (
+            thread is None
+            or thread.agent_id != agent_id
+            or thread.user_id != user.id
+            or thread.channel_type != ThreadRegistry.CHANNEL_DASHBOARD
+        ):
+            raise OctopError(ErrorCode.FORBIDDEN, "tab expert conversation is private")
+        await asyncio.get_running_loop().run_in_executor(
+            None,
+            AmoebaDesign(server.services).bind_expert_thread,
+            design_target,
+            turn.design_draft_id,
+            thread_id,
+            user,
+        )
     model_ref = (turn.default_model or "").strip() or None
     if (
         model_ref is not None
@@ -327,16 +361,18 @@ async def prepare_dashboard_turn(
         composer_updates["reasoning_effort"] = turn.reasoning_effort.strip().lower() or None
     if composer_updates:
         thread_registry.update_composer(thread_id, **composer_updates)
-    target_ids = [str(x) for x in turn.target_agent_ids] if turn.target_agent_ids else None
+    target_ids = (
+        [str(x) for x in turn.target_agent_ids]
+        if turn.target_agent_ids and not design_expert
+        else None
+    )
     composer_ctx = build_composer_context(
         mcp_servers=mcp_servers,
         skills=skills,
         target_agent_ids=target_ids,
         model_ref=model_ref,
         default_model=default_model,
-        knowledge_base_ids=list(turn.knowledge_base_ids)
-        if isinstance(turn.knowledge_base_ids, list)
-        else None,
+        knowledge_base_ids=[] if design_expert else turn.knowledge_base_ids,
     )
     inbound_content = content_parts_from_dashboard_turn(turn)
     inbound_attachments = inbound_attachments_from_parts(inbound_content)

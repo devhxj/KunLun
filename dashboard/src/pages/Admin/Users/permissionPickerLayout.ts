@@ -25,7 +25,12 @@ const NAV_PERMISSION_CHIPS: readonly {
   {
     key: "amoeba",
     labelKey: "nav.amoeba",
-    permissions: ["amoeba", "amoeba_edit"],
+    permissions: [
+      "amoeba",
+      "amoeba_frame_design",
+      "amoeba_tab_manage",
+      "amoeba_edit",
+    ],
   },
   {
     key: "personalization",

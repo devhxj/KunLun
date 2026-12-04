@@ -30,7 +30,8 @@
   width: 12px;
 }
 
-.edgePassThrough {
+.edgePassThrough,
+.edgeLineOnly {
   /* The rail itself must not cover a resize handle. The collapse button
      stays pointer-events: none until a hover rule reveals it. */
   pointer-events: none;
@@ -94,6 +95,7 @@
 }
 
 .edge:hover .btn,
+.edgePersistent .btn,
 .btn:focus-visible {
   opacity: 1;
   pointer-events: auto;
@@ -106,4 +108,49 @@
 
 .btnAfter {
   transform: translate(3px, -50%);
+}
+
+/* Upper stretch of the divider: drag to resize. Stops above the toggle. */
+.resizeGrip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(50% - 28px);
+  z-index: 2;
+  pointer-events: auto;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* Keep the resize hit on the outer side of the line, same as the hover strip. */
+.edgeEnd .resizeGrip {
+  left: 50%;
+}
+
+.edgeStart .resizeGrip {
+  right: 50%;
+}
+
+.resizeGrip:focus-visible {
+  outline: 2px solid var(--fn-color-brand);
+  outline-offset: -2px;
+}
+
+.edgeFullResize {
+  &::before,
+  &::after {
+    display: none;
+  }
+
+  .resizeGrip {
+    inset: 0;
+    height: auto;
+    z-index: 0;
+  }
+
+  .btn {
+    cursor: col-resize;
+    touch-action: none;
+  }
 }

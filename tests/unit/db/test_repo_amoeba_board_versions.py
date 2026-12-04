@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 from tests.support.postgresql import requires_postgresql
 
+from octop.infra.amoeba.board_versions import seed_bundled_boards
 from octop.infra.db import migrate
 from octop.infra.db.pool import DatabasePool, PostgresPool, SqlitePool
 from octop.infra.db.repos import amoeba_board_versions
@@ -26,7 +27,16 @@ from octop.infra.db.repos.amoeba_board_versions import (
     BoardVersionRow,
     UnsupportedBoardSdkVersion,
 )
+from octop.infra.db.repos.amoeba_design import (
+    AmoebaDesignRepo,
+    DesignConflict,
+    DesignForbidden,
+    DesignGrant,
+    DesignNotFound,
+    DesignVersion,
+)
 from octop.infra.db.repos.audit import AuditRepo
+from octop.infra.db.repos.departments import DepartmentRepo
 from octop.infra.db.repos.users import UserRepo
 
 
@@ -105,7 +115,7 @@ def test_upgrade_from_034_and_repeat_startup(
     stored = _version(AmoebaBoardVersionRepo(first), user_id)
     migrate.run_migrations(second)
     with second.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 39
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 41
         assert (
             conn.execute("SELECT COUNT(*) FROM departments WHERE is_jiaguan IS NULL").fetchone()[0]
             == 0
@@ -171,7 +181,7 @@ def test_upgrade_from_upstream_watermark_with_colliding_department_migrations(
         )
     assert {"id_path", "is_jiaguan"} <= migrate._table_columns(second, "departments")
     assert migrate._table_exists(second, "department_profiles")
-    assert migrate._current_version(second) == 39
+    assert migrate._current_version(second) == 41
 
 
 def test_snapshot_metadata_and_submitter_deletion(db: DatabasePool) -> None:
@@ -270,6 +280,51 @@ def test_updated_preset_keeps_its_name_note_and_default(db: DatabasePool) -> Non
     assert current is not None
     assert (current.name, current.note, current.source) == ("四级经营看板V2", "保留说明", "new")
     assert [row.id for row in repo.list_all()] == [current.id]
+
+
+@pytest.mark.parametrize(
+    ("prior_bundle", "published"),
+    [(False, "none"), (False, "custom"), (True, "legacy"), (True, "custom")],
+)
+def test_bundled_seed_preserves_legacy_v3_and_publication(
+    db: DatabasePool, prior_bundle: bool, published: str
+) -> None:
+    repo = AmoebaBoardVersionRepo(db)
+    saved_ids = []
+    if prior_bundle:
+        with db.transaction() as conn:
+            for source, archived in (("Legacy V3 source", 0), ("Archived V3 source", 1)):
+                digest = hashlib.sha256(source.encode()).hexdigest()
+                version_id = f"v3-{digest[:24]}"
+                conn.execute(
+                    "INSERT INTO amoeba_board_versions "
+                    "(board_version_id, name, source_sha256, source, sdk_version, "
+                    "created_at, archived) VALUES (?, ?, ?, ?, 1, 123, ?)",
+                    (version_id, source, digest, source, archived),
+                )
+                saved_ids.append(version_id)
+    active_id = None
+    if published == "custom":
+        user = UserRepo(db).create(username="editor", role="admin")
+        active_id = _version(repo, user, name="Custom legacy design").id
+        saved_ids.append(active_id)
+    elif published == "legacy":
+        active_id = saved_ids[0]
+    repo.set_active(active_id, actor="editor", supported_sdk_version=1)
+    before = {version_id: repo.get(version_id) for version_id in saved_ids}
+    audit_before = AuditRepo(db).query()
+
+    seed_bundled_boards(repo)
+    first_startup = repo.list_with_active()
+    seed_bundled_boards(repo)
+
+    assert repo.list_with_active() == first_startup
+    versions, active = first_startup
+    assert active == active_id
+    assert {version_id: repo.get(version_id) for version_id in saved_ids} == before
+    assert AuditRepo(db).query() == audit_before
+    assert sum(version.id.startswith("v2-") for version in versions) == 1
+    assert sum(version.id.startswith("v3-") for version in versions) == (2 if prior_bundle else 1)
 
 
 def test_duplicate_public_id_preserves_original_snapshot(
@@ -404,3 +459,390 @@ def test_audit_failure_rolls_back_mutation(
     assert repo.get(draft.id) == draft
     assert repo.get_active_id() == previous_active
     assert {row.id for row in AuditRepo(db).query()} == {row.id for row in previous_audit}
+
+
+def _design_draft(
+    repo: AmoebaDesignRepo, target: str, user_id: int, *, authorized: bool = False
+) -> DesignVersion:
+    tab = repo.get_object(target)
+    assert tab is not None and tab.published_version_id is not None
+    base = repo.get_version(target, tab.published_version_id)
+    assert base is not None
+    config = dict(base.config)
+    config["title" if target == "frame" else "heading"] = "Updated"
+    return repo.save_draft(
+        target,
+        name="Draft",
+        config=config,
+        base_version_id=base.id,
+        created_by=user_id,
+        actor="editor",
+        grant_user_id=user_id if authorized else None,
+    )
+
+
+def test_v3_upgrade_seeds_once_and_preserves_management_and_legacy(
+    pools: tuple[DatabasePool, DatabasePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = pools
+    previous = [
+        (version, path) for version, path in migrate._discover(first.dialect) if version <= 35
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "_discover", lambda dialect: previous)
+        migrate.run_migrations(first)
+    user = UserRepo(first).create(username="editor", role="admin")
+    old = AmoebaBoardVersionRepo(first)
+    legacy = _version(old, user)
+    old.set_active(legacy.id, actor="editor", supported_sdk_version=1)
+
+    migrate.run_migrations(first)
+    repo = AmoebaDesignRepo(first)
+    originals = repo.list_published()
+    assert [tab.id for tab, _ in originals] == [
+        "frame",
+        "core",
+        "oil",
+        "nonoil",
+        "energy",
+        "finance",
+        "pay",
+    ]
+    overview = ["summary", "kpis", "sales", "gross", "trend"]
+    topic = ["kpis", "trend", "details", "ranks", "drilldown", "station"]
+    finance_blocks = [
+        "kpis",
+        "gross",
+        "trend",
+        "details",
+        "discounts",
+        "ranks",
+        "drilldown",
+        "station",
+    ]
+    assert {tab.id: version.config for tab, version in originals if version} == {
+        "frame": {"title": "湖北销售三级看板", "accent": "#c8102e", "density": "comfortable"},
+        **{
+            target: {"template": target, "heading": "", "metrics": [], "blocks": blocks}
+            for target, blocks in {
+                "core": overview,
+                "oil": topic,
+                "nonoil": topic,
+                "energy": topic,
+                "finance": finance_blocks,
+                "pay": topic,
+            }.items()
+        },
+    }
+    core = repo.update_tab("core", actor="editor", name="改名", enabled=False)
+    ordered = repo.reorder_tabs(
+        ["pay", "core", "oil", "nonoil", "energy", "finance"], actor="editor"
+    )
+    repo.replace_grants("finance", actor="editor", role_ids=[], user_ids=[user])
+    repo.set_static_enabled("static-a", actor="editor", enabled=False)
+    finance = _design_draft(repo, "finance", user)
+    finance = repo.publish("finance", finance.id, actor="editor", expected_version_id="v3-finance")
+    saved_objects = repo.list_objects()
+
+    migrate.run_migrations(second)
+    again = AmoebaDesignRepo(second)
+    assert again.list_objects() == saved_objects
+    assert core.name == "改名" and not core.enabled
+    assert again.get_object("core") == ordered[1]
+    assert again.get_version("finance", finance.id) == finance
+    assert [version.id for version in again.list_versions("finance")] == [finance.id, "v3-finance"]
+    assert again.list_grants("finance") == [DesignGrant(None, user)]
+    assert again.hidden_static_ids() == {"static-a"}
+    assert AmoebaBoardVersionRepo(second).get_active() == legacy
+
+
+def test_v3_rollback_preserves_other_targets_and_audits_changes(db: DatabasePool) -> None:
+    user = UserRepo(db).create(username="editor", role="admin")
+    repo = AmoebaDesignRepo(db)
+    frame = _design_draft(repo, "frame", user)
+    finance = _design_draft(repo, "finance", user)
+    assert not frame.published
+    with pytest.raises(DesignNotFound):
+        repo.publish("finance", frame.id, actor="editor", expected_version_id="v3-finance")
+    with pytest.raises(DesignConflict):
+        repo.publish(
+            "frame", frame.id, actor="editor", expected_version_id="v3-frame", rollback=True
+        )
+    repo.publish("frame", frame.id, actor="editor", expected_version_id="v3-frame")
+    repo.publish("finance", finance.id, actor="editor", expected_version_id="v3-finance")
+    energy = repo.update_tab("energy", actor="manager", enabled=False)
+    grants = repo.replace_grants("finance", actor="manager", role_ids=["user"], user_ids=[user])
+    reverted = repo.publish(
+        "frame", "v3-frame", actor="editor", expected_version_id=frame.id, rollback=True
+    )
+
+    assert reverted.config["title"] == "湖北销售三级看板"
+    assert repo.get_version("frame", frame.id) is not None
+    assert repo.get_object("energy") == energy and not energy.enabled
+    assert repo.list_grants("finance") == grants
+    published = {tab.id: version for tab, version in repo.list_published()}
+    assert published["finance"] is not None and published["finance"].id == finance.id
+    audit = AuditRepo(db).query(action="amoeba.design.rollback")
+    assert [(event.actor, event.target) for event in audit] == [("editor", "frame")]
+    assert json.loads(audit[0].payload or "{}") == {
+        "previous_version_id": frame.id,
+        "version_id": "v3-frame",
+    }
+
+
+def test_v3_role_and_direct_access_are_additive_and_rechecked(db: DatabasePool) -> None:
+    user = UserRepo(db).create(username="editor", role="user")
+    repo = AmoebaDesignRepo(db)
+    grants = repo.replace_grants("finance", actor="manager", role_ids=["user"], user_ids=[user])
+    with pytest.raises(DesignNotFound):
+        repo.replace_grants("finance", actor="manager", role_ids=["missing"], user_ids=[])
+    assert repo.list_grants("finance") == grants
+    assert len(AuditRepo(db).query(action="amoeba.design.grants")) == 1
+    draft = _design_draft(repo, "finance", user, authorized=True)
+
+    repo.replace_grants("finance", actor="manager", role_ids=[], user_ids=[user])
+    repo.publish(
+        "finance", draft.id, actor="editor", expected_version_id="v3-finance", grant_user_id=user
+    )
+    later = _design_draft(repo, "finance", user, authorized=True)
+    repo.replace_grants("finance", actor="manager", role_ids=[], user_ids=[])
+    with pytest.raises(DesignForbidden):
+        repo.publish(
+            "finance", later.id, actor="editor", expected_version_id=draft.id, grant_user_id=user
+        )
+    with pytest.raises(DesignForbidden):
+        _design_draft(repo, "finance", user, authorized=True)
+    with pytest.raises(DesignForbidden):
+        _design_draft(repo, "oil", user, authorized=True)
+    subject = repo.get_object("finance")
+    assert subject is not None and subject.published_version_id == draft.id
+    assert len(repo.list_versions("finance")) == 3
+
+
+def test_v3_custom_tab_and_order_are_atomic(db: DatabasePool) -> None:
+    repo = AmoebaDesignRepo(db)
+    custom = repo.create_tab("retail", name="零售", actor="manager")
+    assert (custom.position, custom.enabled, custom.name) == (6, False, "零售")
+    assert custom.published_version_id is not None
+    version = repo.get_version("retail", custom.published_version_id)
+    assert version is not None and version.config == {
+        "template": "custom",
+        "heading": "",
+        "metrics": [],
+        "blocks": [],
+    }
+    before = repo.list_objects()
+    with pytest.raises(DesignConflict):
+        repo.reorder_tabs(
+            ["core", "oil", "nonoil", "energy", "finance", "pay", "pay"], actor="manager"
+        )
+    assert repo.list_objects() == before
+    assert AuditRepo(db).query(action="amoeba.design.reorder") == []
+    repo.set_static_enabled("a", actor="manager", enabled=False)
+    repo.set_static_enabled("a", actor="manager", enabled=False)
+    assert repo.hidden_static_ids() == {"a"}
+    repo.set_static_enabled("a", actor="manager", enabled=True)
+    assert repo.hidden_static_ids() == set()
+    assert len(AuditRepo(db).query(action="amoeba.design.static_entry")) == 2
+
+
+def test_v3_upgrade_041_preserves_legacy_grants(
+    pools: tuple[DatabasePool, DatabasePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = pools
+    previous = [(v, path) for v, path in migrate._discover(first.dialect) if v <= 40]
+    with monkeypatch.context() as patch:
+        without_design = [(v, path) for v, path in previous if v < 40]
+        patch.setattr(migrate, "_discover", lambda dialect: without_design)
+        migrate.run_migrations(first)
+    assert migrate._current_version(first) == 39
+    assert not migrate._table_exists(first, "amoeba_design_objects")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "_discover", lambda dialect: previous)
+        migrate.run_migrations(first)
+    editor = UserRepo(first).create(username="editor", role="user")
+    with first.transaction() as conn:
+        conn.execute(
+            "INSERT INTO amoeba_design_grants (object_id, user_id) VALUES ('finance', ?)",
+            (editor,),
+        )
+        conn.execute("INSERT INTO amoeba_design_grants (object_id, role_id) VALUES ('oil', 'user')")
+    migrate.run_migrations(first)
+    migrate.run_migrations(second)
+    repo = AmoebaDesignRepo(second)
+    assert repo.list_grants("finance", access="edit") == [DesignGrant(None, editor)]
+    assert repo.list_grants("oil", access="edit") == [DesignGrant("user", None)]
+    assert repo.list_grants("finance", access="view") == []
+    assert {obj.view_scope for obj in repo.list_objects()} == {"all"}
+
+
+@pytest.mark.parametrize("prior_watermark", [37, 39, 40])
+def test_v3_replay_041_preserves_new_grants_and_scope(
+    db: DatabasePool, prior_watermark: int
+) -> None:
+    repo = AmoebaDesignRepo(db)
+    department = DepartmentRepo(db).create("Replay department", None)
+    assert department is not None
+    repo.update_tab("finance", actor="manager", view_scope="selected")
+    for access in ("view", "edit"):
+        repo.replace_grants(
+            "finance",
+            access=access,
+            role_ids=["user"],
+            user_ids=[],
+            department_ids=[department.department_id],
+            actor="manager",
+        )
+    with db.transaction() as conn:
+        conn.execute("UPDATE _schema_version SET version = ?", (prior_watermark,))
+    migrate.run_migrations(db)
+    assert repo.get_object("finance").view_scope == "selected"
+    assert repo.list_grants("finance", access="view") == [
+        DesignGrant("user", None, access="view"),
+        DesignGrant(None, None, department.department_id, "view"),
+    ]
+    assert repo.list_grants("finance", access="edit") == [
+        DesignGrant("user", None),
+        DesignGrant(None, None, department.department_id),
+    ]
+    with db.connect() as conn:
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 41
+
+
+def test_v3_department_grants_match_direct_memberships_and_separate_view_from_edit(
+    db: DatabasePool,
+) -> None:
+    repo = AmoebaDesignRepo(db)
+    departments = DepartmentRepo(db)
+    parent = departments.create("Parent", None)
+    assert parent is not None
+    child = departments.create("Child", parent.department_id)
+    assert child is not None
+    users = UserRepo(db)
+    member = users.create(username="member", role="user", department_ids=[parent.department_id])
+    descendant = users.create(
+        username="descendant", role="user", department_ids=[child.department_id]
+    )
+    assert (
+        repo.update_tab("finance", actor="manager", view_scope="selected").view_scope == "selected"
+    )
+    repo.replace_grants(
+        "finance",
+        role_ids=[],
+        user_ids=[],
+        department_ids=[parent.department_id],
+        access="view",
+        actor="manager",
+    )
+    assert repo.matching_grant_access("finance", member) == {"view"}
+    assert repo.matching_grant_access("finance", descendant) == set()
+    with pytest.raises(DesignForbidden):
+        _design_draft(repo, "finance", member, authorized=True)
+    repo.replace_grants(
+        "finance",
+        role_ids=[],
+        user_ids=[],
+        department_ids=[parent.department_id],
+        access="edit",
+        actor="manager",
+    )
+    assert repo.matching_grant_access("finance", member) == {"view", "edit"}
+    assert _design_draft(repo, "finance", member, authorized=True).created_by == member
+    with pytest.raises(DesignConflict):
+        repo.replace_grants(
+            "finance",
+            role_ids=[],
+            user_ids=[],
+            access="view",
+            expected=([], [], []),
+            actor="manager",
+        )
+    repo.replace_grants(
+        "finance",
+        role_ids=[],
+        user_ids=[],
+        access="view",
+        expected=([], [], [parent.department_id]),
+        actor="manager",
+    )
+    assert repo.matching_grant_access("finance", member) == {"edit"}
+    subject = repo.get_object("finance")
+    assert subject is not None and subject.view_scope == "selected"
+
+
+def test_v3_reorder_rejects_conflicting_order_and_concurrent_new_tab(db: DatabasePool) -> None:
+    repo = AmoebaDesignRepo(db)
+    original = [obj.id for obj in repo.list_objects() if obj.id != "frame"]
+    changed = original[::-1]
+    assert [
+        obj.id for obj in repo.reorder_tabs(changed, expected_ids=original, actor="manager")
+    ] == changed
+    with pytest.raises(DesignConflict):
+        repo.reorder_tabs(original, expected_ids=original, actor="manager")
+    last = repo.create_tab("custom", name="Custom", actor="manager")
+    assert last.position == len(original)
+    with pytest.raises(DesignConflict):
+        repo.reorder_tabs(original, expected_ids=changed, actor="manager")
+    assert [obj.id for obj in repo.list_objects() if obj.id != "frame"] == [*changed, last.id]
+
+
+def test_v3_private_history_and_draft_check_current_account_permissions(db: DatabasePool) -> None:
+    users = UserRepo(db)
+    user = users.create(username="editor", role="user", permissions=["amoeba_frame_design"])
+    repo = AmoebaDesignRepo(db)
+    draft = _design_draft(repo, "frame", user)
+
+    def authorize(role: str, permissions: list[str], has_grant: bool) -> bool:
+        return role == "admin" or "amoeba_frame_design" in permissions
+
+    assert repo.list_history("frame", grant_user_id=user, authorize=authorize)[0][0] == draft
+    assert repo.get_version("frame", draft.id, grant_user_id=user, authorize=authorize) == draft
+    users.set_permissions(user, [])
+    with pytest.raises(DesignForbidden):
+        repo.get_version("frame", draft.id, grant_user_id=user, authorize=authorize)
+    with pytest.raises(DesignForbidden):
+        repo.save_draft(
+            "frame",
+            name="stale request",
+            base_version_id="v3-frame",
+            config=draft.config,
+            created_by=user,
+            actor="editor",
+            grant_user_id=user,
+            authorize=authorize,
+        )
+    users.set_role(user, "admin")
+    users.set_disabled(user, True)
+    with pytest.raises(DesignForbidden):
+        repo.list_history("frame", grant_user_id=user, authorize=authorize)
+
+
+def test_v3_compare_and_swap_rejects_concurrent_stale_publish(
+    db: DatabasePool, pools: tuple[DatabasePool, DatabasePool]
+) -> None:
+    user = UserRepo(db).create(username="editor", role="admin")
+    first, second = pools
+    repos = [AmoebaDesignRepo(first), AmoebaDesignRepo(second)]
+    drafts = [_design_draft(repo, "finance", user) for repo in repos]
+    start = Barrier(2)
+
+    def publish(repo: AmoebaDesignRepo, version: DesignVersion) -> str | None:
+        start.wait(timeout=10)
+        try:
+            return repo.publish(
+                "finance", version.id, actor="editor", expected_version_id="v3-finance"
+            ).id
+        except DesignConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        winners = [result for result in threads.map(publish, repos, drafts) if result is not None]
+    assert len(winners) == 1
+    current = repos[0].get_object("finance")
+    assert current is not None and current.published_version_id == winners[0]
+    pending = [version for version in repos[0].list_versions("finance") if not version.published]
+    assert len(pending) == 1 and pending[0].id in {version.id for version in drafts}
+    with pytest.raises(DesignConflict):
+        repos[0].publish("finance", pending[0].id, actor="editor", expected_version_id=winners[0])
+    assert len(AuditRepo(db).query(action="amoeba.design.publish")) == 1

@@ -1,6 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { Blob } from "node:buffer";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
   amoebaApi,
@@ -8,6 +16,7 @@ import {
   type AmoebaOverview,
 } from "../../../api/modules/amoeba";
 import { BoardPeriodProvider, useBoardPeriod } from "../BoardPeriod";
+import BoardV3, { type V3BoardDesign } from "./BoardV3";
 import { loadBoardModule } from "./loader";
 
 vi.mock("../../../hooks/useServerTimezone", () => ({
@@ -19,6 +28,18 @@ const units = [
   { department_id: 2, parent_id: 1, name: "分公司", level: "branch" },
   { department_id: 3, parent_id: 2, name: "服务站", level: "station" },
 ] as const;
+
+const stockBoard = {
+  id: "vis",
+  name: "库存盘点",
+  filename: "stock.html",
+  visibility: "all" as const,
+  group_ids: [],
+  role_ids: [],
+  department_ids: [],
+  can_withdraw: false,
+  created_at: 0,
+};
 
 function metric(
   metric_key: string,
@@ -72,7 +93,9 @@ afterEach(() => {
     amoebaApi.readSharedBoard,
     amoebaApi.overview,
     amoebaApi.employeeRanking,
-  ].forEach((method) => vi.mocked(method).mockRestore());
+  ].forEach((method) => {
+    if (vi.isMockFunction(method)) method.mockRestore();
+  });
   vi.useRealTimers();
 });
 
@@ -82,6 +105,7 @@ async function openBoard(
     response: AmoebaOverview,
     asof: string | undefined,
   ) => AmoebaOverview,
+  board?: ReactNode,
 ) {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
@@ -90,19 +114,9 @@ async function openBoard(
     departments: [...units],
     restricted: false,
   });
-  vi.spyOn(amoebaApi, "sharedBoards").mockResolvedValue([
-    {
-      id: "vis",
-      name: "库存盘点",
-      filename: "stock.html",
-      visibility: "all",
-      group_ids: [],
-      role_ids: [],
-      department_ids: [],
-      can_withdraw: false,
-      created_at: 0,
-    },
-  ]);
+  const sharedBoards = vi
+    .spyOn(amoebaApi, "sharedBoards")
+    .mockResolvedValue([stockBoard]);
   vi.spyOn(amoebaApi, "readSharedBoard").mockImplementation(
     async () => new Blob(["<h1>库存明细</h1>"], { type: "text/html" }),
   );
@@ -173,12 +187,202 @@ async function openBoard(
     render(
       <BoardPeriodProvider>
         {serve && <ExplicitPeriod />}
-        <Board />
+        {board ?? <Board />}
       </BoardPeriodProvider>,
     );
   });
-  return { employeeRanking, overview };
+  return { employeeRanking, overview, sharedBoards };
 }
+
+const overviewTab = {
+  id: "core",
+  name: "全省经营",
+  enabled: true,
+  config: {
+    template: "core",
+    blocks: ["summary", "kpis", "sales", "gross", "trend"],
+  },
+};
+const financeTab = {
+  id: "finance",
+  name: "财务与折扣",
+  enabled: true,
+  config: {
+    template: "finance",
+    blocks: ["discounts", "trend"],
+    chartStyle: "table",
+  },
+};
+
+function ComposedBoard({ tabs }: Pick<V3BoardDesign, "tabs">) {
+  const [tabId, setTabId] = useState("core");
+  return (
+    <BoardV3
+      design={{
+        tabs,
+        tabId,
+        onTabChange: setTabId,
+        frame: {
+          title: "销售驾驶舱",
+          accent: "#123456",
+          density: "compact",
+          headerStyle: "tinted",
+        },
+      }}
+    />
+  );
+}
+
+it("uses stable business IDs for overview drilldown and renders finance block order and chart style", async () => {
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[financeTab, overviewTab]} />,
+  );
+  expect(screen.getByRole("heading", { name: "销售驾驶舱" })).toBeVisible();
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "财务与折扣",
+    "全省经营",
+  ]);
+  const kpis = within(screen.getByRole("region", { name: "核心指标" }));
+  fireEvent.click(kpis.getByRole("button", { name: /折扣总额/ }));
+  const discount = await screen.findByRole("table", { name: "九项折扣构成" });
+  const trend = screen.getByRole("heading", { name: "近七日走势 · 折扣总额" });
+  expect(
+    screen.getByRole("tab", { name: "财务与折扣", selected: true }),
+  ).toBeVisible();
+  expect(
+    discount.compareDocumentPosition(trend) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(discount.querySelector(".offer-share i")).toBeNull();
+  expect(screen.queryByRole("region", { name: "业务毛利情况" })).toBeNull();
+});
+
+it("falls back to the first enabled tab and displays disabled drilldown metrics as readings", async () => {
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard
+      tabs={[
+        { ...overviewTab, enabled: false },
+        { ...financeTab, enabled: false },
+        { ...overviewTab, id: "company" },
+      ]}
+    />,
+  );
+  expect(
+    screen.getByRole("tab", { name: "全省经营", selected: true }),
+  ).toBeVisible();
+  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  const kpis = within(screen.getByRole("region", { name: "核心指标" }));
+  expect(kpis.getByText("折扣总额")).toBeVisible();
+  expect(kpis.queryByRole("button", { name: /折扣总额/ })).toBeNull();
+});
+
+it("renders only configured overview metrics and supports independently removing chart blocks", async () => {
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard
+      tabs={[
+        {
+          ...overviewTab,
+          config: {
+            template: "core",
+            blocks: ["kpis"],
+            metrics: ["rev", "gasgp"],
+          },
+        },
+      ]}
+    />,
+  );
+  const kpis = within(screen.getByRole("region", { name: "核心指标" }));
+  expect(
+    kpis.getAllByRole("group").map((card) => card.getAttribute("aria-label")),
+  ).toEqual(["非油收入", "油品毛利"]);
+  expect(screen.queryByRole("region", { name: "分类销量与新能源" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "运营小结" })).toBeNull();
+});
+
+it("opens visible static boards in the content panel and preserves the business period on return", async () => {
+  await openBoard(
+    undefined,
+    (response) => response,
+    <ComposedBoard tabs={[overviewTab]} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "手选 11 月 29 日" }));
+  const period = /amoeba\.workspace\.period ·.*11月29日/;
+  expect(screen.getByRole("button", { name: period })).toBeVisible();
+  expect(screen.queryByRole("tab", { name: "库存盘点" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("button", { name: "其他业务看板" }), {
+    key: "ArrowDown",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "库存盘点" }));
+  expect(await screen.findByTitle("库存盘点")).toHaveAttribute(
+    "srcdoc",
+    expect.stringContaining("库存明细"),
+  );
+  expect(amoebaApi.readSharedBoard).toHaveBeenCalledWith(
+    "vis",
+    expect.any(AbortSignal),
+  );
+  expect(screen.getByRole("heading", { name: "库存盘点" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: period })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "全省经营" }));
+  expect(screen.getByRole("button", { name: period })).toBeVisible();
+});
+
+it("shows the empty business state while retaining visible static navigation", async () => {
+  await openBoard(undefined, undefined, <ComposedBoard tabs={[]} />);
+  expect(screen.getByText("暂无可用业务页签")).toBeVisible();
+  expect(screen.getByRole("button", { name: "其他业务看板" })).toBeVisible();
+});
+
+it("revalidates sharing before showing static names and clears the open iframe when sharing is withdrawn", async () => {
+  const otherBoard = { ...stockBoard, id: "other", name: "经营参考" };
+  const { sharedBoards } = await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[overviewTab]} />,
+  );
+  const trigger = screen.getByRole("button", { name: "其他业务看板" });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "库存盘点" }));
+  expect(await screen.findByTitle("库存盘点")).toBeVisible();
+
+  sharedBoards.mockResolvedValue([otherBoard]);
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("menuitem", { name: "库存盘点" })).toBeNull();
+  await waitFor(() =>
+    expect(screen.getByRole("menuitem", { name: "经营参考" })).toBeVisible(),
+  );
+  expect(screen.queryByTitle("库存盘点")).toBeNull();
+  expect(
+    screen.getByRole("tab", { name: "全省经营", selected: true }),
+  ).toBeVisible();
+});
+
+it("revalidates on browser focus and restores static navigation when sharing becomes visible again", async () => {
+  const { sharedBoards } = await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[overviewTab]} />,
+  );
+  sharedBoards.mockResolvedValue([]);
+  fireEvent(window, new Event("focus"));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "其他业务看板" })).toBeNull(),
+  );
+
+  sharedBoards.mockResolvedValue([stockBoard]);
+  fireEvent(window, new Event("focus"));
+  const trigger = await screen.findByRole("button", { name: "其他业务看板" });
+  expect(screen.queryByRole("menuitem", { name: "库存盘点" })).toBeNull();
+  fireEvent.click(trigger);
+  await waitFor(() =>
+    expect(screen.getByRole("menuitem", { name: "库存盘点" })).toBeVisible(),
+  );
+});
 
 function ExplicitPeriod() {
   const { select } = useBoardPeriod();

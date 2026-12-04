@@ -1,4 +1,4 @@
-import type { PointerEvent } from "react";
+import { useRef, type HTMLAttributes, type PointerEvent } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import styles from "./RailEdgeControl.module.less";
@@ -34,9 +34,24 @@ interface RailEdgeControlProps {
    * toggle stays a click target.
    */
   onResizeStart?: (event: PointerEvent<HTMLDivElement>) => void;
+  /** Resize along the entire edge, including the toggle. Mark a drag to suppress its click. */
+  onToggleResizeStart?: (
+    event: PointerEvent<HTMLButtonElement>,
+    markDragged: () => void,
+  ) => void;
   resizeLabel?: string;
+  resizeAttributes?: Pick<
+    HTMLAttributes<HTMLDivElement>,
+    | "onKeyDown"
+    | "tabIndex"
+    | "aria-controls"
+    | "aria-valuemin"
+    | "aria-valuemax"
+    | "aria-valuenow"
+  >;
   /** Keep the divider line without the hover toggle (nav fold lives elsewhere). */
   showToggle?: boolean;
+  alwaysShowToggle?: boolean;
 }
 
 /**
@@ -54,10 +69,14 @@ export default function RailEdgeControl({
   showLine = true,
   placement = "center",
   onResizeStart,
+  onToggleResizeStart,
   resizeLabel,
+  resizeAttributes,
   showToggle = true,
+  alwaysShowToggle = false,
 }: RailEdgeControlProps) {
   const { t } = useTranslation();
+  const draggedToggle = useRef(false);
   const ariaLabel =
     label ??
     (expanded
@@ -71,6 +90,8 @@ export default function RailEdgeControl({
         side === "start" ? styles.edgeStart : styles.edgeEnd,
         expanded ? null : styles.edgeCollapsed,
         showToggle ? null : styles.edgeLineOnly,
+        alwaysShowToggle ? styles.edgePersistent : null,
+        onToggleResizeStart ? styles.edgeFullResize : null,
         className,
       ]
         .filter(Boolean)
@@ -82,6 +103,7 @@ export default function RailEdgeControl({
           className={styles.resizeGrip}
           onPointerDown={onResizeStart}
           role="separator"
+          {...resizeAttributes}
           aria-orientation="vertical"
           aria-label={resizeLabel ?? t("chat.resizeSidebar", "调整侧栏宽度")}
         />
@@ -96,13 +118,26 @@ export default function RailEdgeControl({
               ? styles.btnAfter
               : ""
           }`}
-          onClick={onToggle}
+          onPointerDown={
+            onToggleResizeStart &&
+            ((event) => {
+              if (event.button !== 0) return;
+              draggedToggle.current = false;
+              onToggleResizeStart(event, () => {
+                draggedToggle.current = true;
+              });
+            })
+          }
+          onClick={(event) => {
+            if (event.detail === 0 || !draggedToggle.current) onToggle();
+            draggedToggle.current = false;
+          }}
           aria-label={ariaLabel}
           aria-expanded={expanded}
           aria-keyshortcuts={shortcut}
           title={hint ?? ariaLabel}
         >
-          {expanded ? (
+          {expanded === (side === "end") ? (
             <ChevronLeft size={14} strokeWidth={1.6} aria-hidden />
           ) : (
             <ChevronRight size={14} strokeWidth={1.6} aria-hidden />

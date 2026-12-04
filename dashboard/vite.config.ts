@@ -279,6 +279,10 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
+        "@kunlun/board": path.resolve(
+          __dirname,
+          "./src/pages/Amoeba/versions/sdk.tsx",
+        ),
       },
       dedupe: ["react", "react-dom"],
     },

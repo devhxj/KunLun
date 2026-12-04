@@ -31,6 +31,9 @@ class ChatTurnBody(BaseModel):
         default=None,
         description="Existing conversation thread. Omit to reuse or create the dashboard session thread.",
     )
+    design_draft_id: str | None = Field(
+        default=None, max_length=128, description="Required draft for a tab design expert turn."
+    )
     session_key: str | None = Field(
         default=None,
         description="Dashboard session key. Defaults to the per-user dashboard key for this agent.",
@@ -99,6 +102,7 @@ class ChatTurnBody(BaseModel):
         return cls(
             messages=messages,
             thread_id=str(payload["thread_id"]) if payload.get("thread_id") else None,
+            design_draft_id=payload.get("design_draft_id"),
             session_key=str(payload["session_key"]) if payload.get("session_key") else None,
             mcp_servers=payload.get("mcp_servers")
             if isinstance(payload.get("mcp_servers"), list)
@@ -155,6 +159,7 @@ class UserTurnWsFrame(BaseModel):
     text: str | None = None
     session_key: str | None = None
     thread_id: str | None = None
+    design_draft_id: str | None = Field(default=None, max_length=128)
     model: str | None = None
     default_model: str | None = None
     reasoning_mode: Literal["auto", "enabled", "disabled"] | None = None

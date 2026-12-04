@@ -24,9 +24,13 @@ import { useTranslation } from "react-i18next";
 import cx from "classnames";
 import { probeAuthResource, request, requestBlob } from "../../../api/request";
 import type { BoardVersion } from "../../../api/modules/amoebaVersions";
+import {
+  amoebaDesignApi,
+  type DesignVersion,
+} from "../../../api/modules/amoebaDesign";
 import SharedBoardEditor from "../../../components/StaticBoard/SharedBoardEditor";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { isNotFoundApiError } from "../../../utils/apiError";
+import { apiErrorMessage, isNotFoundApiError } from "../../../utils/apiError";
 import { userCan } from "../../../utils/permissions";
 import { publicUrl } from "../../../utils/publicUrl";
 import { saveBlobAsFile } from "../../../utils/saveBlobAsFile";
@@ -58,6 +62,9 @@ interface FilePanelContentProps {
   /** Lift toolbar actions into the shared dock shell (active tab only). */
   onActionsChange?: (actions: ReactNode | null) => void;
   onBoardVersionCreated?: (version: BoardVersion) => void;
+  onDesignDraftCreated?: (draft: DesignVersion) => void;
+  boundDesignPath?: string | null;
+  onSubmitBoundDesign?: (path: string) => Promise<void>;
 }
 
 /**
@@ -69,6 +76,9 @@ export default function FilePanelContent({
   filePath,
   onActionsChange,
   onBoardVersionCreated,
+  onDesignDraftCreated,
+  boundDesignPath,
+  onSubmitBoundDesign,
 }: FilePanelContentProps) {
   const { t } = useTranslation();
   const user = useCurrentUser();
@@ -81,6 +91,7 @@ export default function FilePanelContent({
   const [saving, setSaving] = useState(false);
   const [submittingBoard, setSubmittingBoard] = useState(false);
   const [submittingVersion, setSubmittingVersion] = useState(false);
+  const [submittingDesign, setSubmittingDesign] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
   const docKind = resolvedPath ? getDocKind(resolvedPath) : null;
@@ -102,6 +113,50 @@ export default function FilePanelContent({
     !fileLoading &&
     !editMode &&
     !saving;
+  const designPath = canonicalizeDockFilePath(resolvedPath, agentId);
+  const showSubmitDesign =
+    /^amdesign-\d+-[\w-]+$/.test(agentId) &&
+    /^\/?design-drafts\/[\w-]+\/draft\.json$/.test(designPath) &&
+    (!onSubmitBoundDesign ||
+      boundDesignPath === designPath.replace(/^\//, "")) &&
+    !fileMissing &&
+    !fileLoading &&
+    !editMode &&
+    !saving;
+  const submitDesign = useCallback(async () => {
+    setSubmittingDesign(true);
+    try {
+      if (onSubmitBoundDesign) {
+        await onSubmitBoundDesign(designPath.replace(/^\//, ""));
+        return;
+      }
+      const draft = await amoebaDesignApi.submitExpertDraft(
+        agentId,
+        designPath,
+      );
+      if (onDesignDraftCreated) onDesignDraftCreated(draft);
+      else {
+        const query = new URLSearchParams({
+          design: draft.target,
+          draft: draft.id,
+        });
+        message.success(
+          <>
+            {t("amoeba.designExpert.created")}{" "}
+            <a href={publicUrl(`/amoeba?${query}`)}>
+              {t("amoeba.designExpert.open")}
+            </a>
+          </>,
+        );
+      }
+    } catch (error) {
+      message.error(
+        apiErrorMessage(error, t("amoeba.designExpert.submitError"), t),
+      );
+    } finally {
+      setSubmittingDesign(false);
+    }
+  }, [agentId, designPath, onDesignDraftCreated, onSubmitBoundDesign, t]);
   const showPreviewToggle =
     isText &&
     previewKind !== null &&
@@ -326,6 +381,19 @@ export default function FilePanelContent({
             </button>
           </Tooltip>
         )}
+        {showSubmitDesign && (
+          <Tooltip title={t("amoeba.designExpert.submit")}>
+            <button
+              type="button"
+              className={styles.fileModalIconBtn}
+              onClick={() => void submitDesign()}
+              disabled={submittingDesign}
+              aria-label={t("amoeba.designExpert.submit")}
+            >
+              <FileUp size={16} strokeWidth={2} />
+            </button>
+          </Tooltip>
+        )}
         {showEditButton &&
           (editMode ? (
             <Tooltip title={t("common.save")}>
@@ -374,6 +442,9 @@ export default function FilePanelContent({
     showEditButton,
     showShareBoard,
     showSubmitVersion,
+    showSubmitDesign,
+    submitDesign,
+    submittingDesign,
     editMode,
     saving,
     t,

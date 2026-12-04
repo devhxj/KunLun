@@ -324,10 +324,16 @@ export interface ToolEvent {
   toolName: string;
   toolId: string;
 }
-export type StreamEventKind = "streamStart" | "streamEnd" | "streamResume";
+export type StreamEventKind =
+  | "streamStart"
+  | "streamEnd"
+  | "streamResume"
+  | "turnRejected";
 export interface StreamEvent {
   kind: StreamEventKind;
   sessionId: string;
+  completed?: boolean;
+  paused?: boolean;
 }
 export type SlashActionEvent = {
   action: string;
@@ -1437,6 +1443,12 @@ function isHostTurnTerminal(
   // Room id not remembered yet — treat a stamped done as the 1:1 host.
   if (!host) return true;
   return speaker === host;
+}
+
+function didCompleteTurn(data: { type?: unknown }): boolean {
+  return (
+    data.type !== "error" && (data as { failed?: unknown }).failed !== true
+  );
 }
 
 /** Persist whether this session is a team host room (listen-only / ask_agent). */
@@ -2944,7 +2956,7 @@ export async function attachThread(
   state.abortController = controller;
 
   let finished = false;
-  const finish = (mode: "all" | "host" = "all") => {
+  const finish = (mode: "all" | "host" = "all", completed = false) => {
     if (finished) return;
     finished = true;
     clearStreamingFlags(state);
@@ -2962,7 +2974,7 @@ export async function attachThread(
       sealInFlightAssistantMessages(state);
     }
     notify(state);
-    emitStreamEvent({ kind: "streamEnd", sessionId });
+    emitStreamEvent({ kind: "streamEnd", sessionId, completed });
     onStreamEnd?.();
   };
 
@@ -3071,9 +3083,9 @@ export async function attachThread(
               parkLiveSocketForHitl(data, state, sessionId, live);
             } else if (keepRoomSocket(state, agentId)) {
               live.listenOnly = true;
-              finish("host");
+              finish("host", didCompleteTurn(data));
             } else {
-              finish("all");
+              finish("all", didCompleteTurn(data));
               closeLiveSocket(sessionId, { intentional: true });
             }
           }
@@ -3096,9 +3108,9 @@ export async function attachThread(
             parkLiveSocketForHitl(data, state, sessionId, live);
           } else if (keepRoomSocket(state, agentId)) {
             live.listenOnly = true;
-            finish("host");
+            finish("host", didCompleteTurn(data));
           } else {
-            finish("all");
+            finish("all", didCompleteTurn(data));
             closeLiveSocket(sessionId, { intentional: true });
           }
         }
@@ -3202,7 +3214,7 @@ async function sendTurnWebSocket(
   text: string,
   messageContent: string | Array<Record<string, unknown>>,
   controller: AbortController,
-  finish: (mode?: "all" | "host") => void,
+  finish: (mode?: "all" | "host", completed?: boolean) => void,
   modelRef?: string | null,
   threadId?: string | null,
   mcpServers?: string[] | null,
@@ -3215,6 +3227,7 @@ async function sendTurnWebSocket(
   hitlPolicy?: { mode: string; tools?: string[] } | null,
   clientMessageId?: string | null,
   sessionMode?: string | null,
+  designDraftId?: string,
 ): Promise<boolean> {
   const state = getOrCreate(sessionId);
   const resolvedThreadId = (threadId || sessionId).trim();
@@ -3270,6 +3283,7 @@ async function sendTurnWebSocket(
       startSocketPing(live);
       const payload: Record<string, unknown> = {
         type: "user_turn",
+        ...(designDraftId ? { design_draft_id: designDraftId } : {}),
         text: typeof messageContent === "string" ? messageContent : text,
         session_key: sessionKey,
         messages: [
@@ -3355,6 +3369,7 @@ async function sendTurnWebSocket(
               state.thinkingStartedAt = null;
               clearStreamActivity(sessionId);
               notify(state);
+              emitStreamEvent({ kind: "turnRejected", sessionId });
               settle(true);
             }
             return;
@@ -3372,9 +3387,9 @@ async function sendTurnWebSocket(
               controller.signal.removeEventListener("abort", onAbort);
               if (keepRoomSocket(state, agentId)) {
                 live.listenOnly = true;
-                finish("host");
+                finish("host", didCompleteTurn(data));
               } else {
-                finish("all");
+                finish("all", didCompleteTurn(data));
                 closeLiveSocket(sessionId, { intentional: true });
               }
             }
@@ -3405,9 +3420,9 @@ async function sendTurnWebSocket(
             controller.signal.removeEventListener("abort", onAbort);
             if (keepRoomSocket(state, agentId)) {
               live.listenOnly = true;
-              finish("host");
+              finish("host", didCompleteTurn(data));
             } else {
-              finish("all");
+              finish("all", didCompleteTurn(data));
               closeLiveSocket(sessionId, { intentional: true });
             }
           }
@@ -3534,6 +3549,7 @@ export async function sendTurn(
   hitlPolicy?: { mode: string; tools?: string[] } | null,
   clientMessageId?: string | null,
   sessionMode?: string | null,
+  designDraftId?: string,
 ): Promise<void> {
   const state = getOrCreate(sessionId);
   rememberRoomAgent(state, agentId);
@@ -3601,7 +3617,7 @@ export async function sendTurn(
   const messageContent = buildUserMessageContent(text, attachments);
 
   let finished = false;
-  const finish = (mode: "all" | "host" = "all") => {
+  const finish = (mode: "all" | "host" = "all", completed = false) => {
     if (finished) return;
     finished = true;
     clearStreamingFlags(state);
@@ -3617,7 +3633,7 @@ export async function sendTurn(
       sealInFlightAssistantMessages(state);
     }
     notify(state);
-    emitStreamEvent({ kind: "streamEnd", sessionId });
+    emitStreamEvent({ kind: "streamEnd", sessionId, completed });
     onStreamEnd?.();
   };
 
@@ -3641,6 +3657,7 @@ export async function sendTurn(
     hitlPolicy,
     clientMessageId,
     sessionMode,
+    designDraftId,
   );
   if (!wsOk) {
     state.messages = [
@@ -3951,7 +3968,7 @@ function parkLiveSocketForHitl(
   live.listenOnly = true;
   if (data.type !== "hitl_required") return;
   notify(state);
-  emitStreamEvent({ kind: "streamEnd", sessionId });
+  emitStreamEvent({ kind: "streamEnd", sessionId, paused: true });
 }
 
 /** Commit shows the user row in the transcript immediately. */

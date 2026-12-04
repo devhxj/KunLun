@@ -33,6 +33,7 @@ import ChatDockPanelShell, {
   CHAT_DOCK_POPUP_MENU_Z,
 } from "../../../components/BrowserWorkspace/ChatDockPanelShell";
 import type { DisplayEnvironment } from "../../../api/types/browser";
+import type { DesignVersion } from "../../../api/modules/amoebaDesign";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { resolveBrowserProfile } from "../../../utils/browserProfile";
 import type { DockTab, DockTabId } from "../hooks/useChatDockPanel";
@@ -87,6 +88,9 @@ interface ChatDockPanelProps {
   onBoardVersionSubmitted?: (id: string, path?: string) => void;
   /** Open the commit graph tab from the git panel tools card. */
   onOpenGitHistory?: () => void;
+  onDesignDraftCreated?: (draft: DesignVersion) => void;
+  boundDesignPath?: string | null;
+  onSubmitBoundDesign?: (path: string) => Promise<void>;
   browserEnvironment?: DisplayEnvironment;
   /** When set, Chat dock browser talks to the peer harness via Bridge. */
   bridgeConnectionId?: string | null;
@@ -245,6 +249,9 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
   onOpenFile,
   onBoardVersionSubmitted,
   onOpenGitHistory,
+  onDesignDraftCreated,
+  boundDesignPath,
+  onSubmitBoundDesign,
   browserEnvironment = "desktop",
   bridgeConnectionId = null,
   threadId = null,
@@ -628,6 +635,9 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
                     ? (version) => onBoardVersionSubmitted(version.id, tab.path)
                     : undefined
                 }
+                onDesignDraftCreated={onDesignDraftCreated}
+                boundDesignPath={boundDesignPath}
+                onSubmitBoundDesign={onSubmitBoundDesign}
               />
             </div>
           );

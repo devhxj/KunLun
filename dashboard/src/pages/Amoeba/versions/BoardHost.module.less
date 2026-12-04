@@ -92,7 +92,7 @@
 }
 
 .expert {
-  flex: 0 0 clamp(340px, 34%, 480px);
+  flex: 0 0 var(--amoeba-panel-width, clamp(340px, 34%, 480px));
   min-height: 0;
   overflow: hidden;
 }
@@ -273,7 +273,7 @@ button.versionName {
     position: relative;
   }
 
-  .expertResize {
+  .body > .expertResize {
     display: none;
   }
 

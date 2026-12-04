@@ -42,7 +42,13 @@ it("starts and sends an embedded turn through its fixed agent without changing t
   const { result } = renderHook(
     () => ({
       ...useChatSend({
-        embedded: { onThreadChange, prepareSend, onPreparing, onSendError },
+        embedded: {
+          onThreadChange,
+          prepareSend,
+          onPreparing,
+          onSendError,
+          designDraftId: "design-draft-1",
+        },
         activeThreadId: null,
         resolvedAgentId: "board-expert",
         selectedModel: "example/current",
@@ -78,6 +84,7 @@ it("starts and sends an embedded turn through its fixed agent without changing t
     "example/current",
     ["board-db"],
   ]);
+  expect(sendMessage.mock.calls[0].at(-1)).toBe("design-draft-1");
   expect(
     result.current.location.pathname + result.current.location.search,
   ).toBe("/amoeba?version=draft");

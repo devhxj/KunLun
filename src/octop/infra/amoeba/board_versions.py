@@ -39,6 +39,8 @@ def seed_bundled_boards(repo: AmoebaBoardVersionRepo) -> None:
             source=source,
             source_sha256=sha256(source.encode("utf-8")).hexdigest(),
             sdk_version=BOARD_SDK_VERSION,
+            # The split design now evolves independently from legacy V3 publications.
+            preserve_existing=family == "v3",
         )
 
 

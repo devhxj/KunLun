@@ -143,7 +143,14 @@ class AmoebaBoardVersionRepo:
         return BoardVersionRow.from_row(row) if row is not None else None
 
     def sync_bundled(
-        self, *, family: str, name: str, source: str, source_sha256: str, sdk_version: int
+        self,
+        *,
+        family: str,
+        name: str,
+        source: str,
+        source_sha256: str,
+        sdk_version: int,
+        preserve_existing: bool = False,
     ) -> None:
         """Replace snapshots of one bundled family, carrying its publication and metadata."""
         prefix = f"{family}-"
@@ -158,6 +165,8 @@ class AmoebaBoardVersionRepo:
                 "LIMIT 1",
                 (prefix, active_id),
             ).fetchone()
+            if preserve_existing and previous is not None:
+                return
             conn.execute(
                 "INSERT INTO amoeba_board_versions "
                 "(board_version_id, name, note, source, source_sha256, sdk_version, created_at, archived) "

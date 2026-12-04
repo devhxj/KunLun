@@ -757,6 +757,34 @@ Source is immutable. Publishing an archived version or archiving an active
 version returns HTTP 409 with `AMOEBA_BOARD_ARCHIVED_PUBLISH` or
 `AMOEBA_BOARD_ACTIVE_ARCHIVE`, respectively.
 
+### V3 dashboard design
+
+The default dashboard entry is `legacy`. To open the independently published V3 dashboard by default, set `"amoeba_design_entry": "design"` in `config.json` or set `OCTOP_AMOEBA_DESIGN_ENTRY=design`, then restart Octop. The environment variable overrides the file. Set the effective value back to `legacy` to restore the previous entry and keep V3 designs intact. Use `?layout=design` or a target link with `?design=<target>` to open V3 while the default is `legacy`.
+
+All paths below require dashboard viewing access (`amoeba`). Frame editing additionally requires `amoeba_frame_design`. Tab view and edit grants match accounts, roles or direct department memberships. Edit access includes view access. The `amoeba_tab_manage` permission controls the business tab catalog and grants. Admins have all design capabilities.
+
+| Method | Path | Additional access | Notes |
+|--------|------|-------------------|-------|
+| `GET` | `/amoeba/design/entry` | — | `{entry: "legacy" or "design"}` with `Cache-Control: private, no-store` |
+| `GET` | `/amoeba/design/manifest` | — | Published frame, visible enabled tabs, editable disabled tabs, and the caller's design capabilities |
+| `GET` | `/amoeba/design/catalog` | Tab management | All business tabs with separate view and edit grants, plus account, role and department candidates |
+| `POST` | `/amoeba/design/tabs` | Tab management | `{name}` appends a disabled tab at the end and returns `{id}` |
+| `PATCH` | `/amoeba/design/tabs/{target}` | Tab management | Update `name`, `enabled` or `view_scope` (`all` by default, or `selected`) |
+| `PUT` | `/amoeba/design/order` | Tab management | `{ids, expected_ids}` lists every tab once in the desired and previously read order. A stale expected order returns HTTP 409 |
+| `PUT` | `/amoeba/design/tabs/{target}/grants` | Tab management | Replace grants for one `access` level (`view` or `edit`) with `role_ids`, `user_ids` and `department_ids`. Pass the previously read grant set in `expected` to detect concurrent changes (HTTP 409). |
+| `GET` | `/amoeba/design/static-boards/{board_id}/content` | Shared board access | Download a snapshot shared with the caller |
+| `GET` | `/amoeba/design/targets/{target}/versions` | Target editing | `{active_id, versions}` including drafts. Each version has `published` to indicate it has been published at least once |
+| `GET` | `/amoeba/design/targets/{target}/versions/{version_id}` | Target editing | Read a published version or an unpublished draft created by the caller |
+| `POST` | `/amoeba/design/targets/{target}/versions` | Target editing | Create a named draft with `{name, config, base_version_id}` |
+| `PATCH` | `/amoeba/design/targets/{target}/versions/{version_id}` | Draft creator with target editing | Update the same unpublished draft with `{config, expected_config, base_version_id}`. A stale edit returns 409 |
+| `PUT` | `/amoeba/design/targets/{target}/publish` | Target editing | Publish the caller's draft with `{version_id, expected_active_id, expected_config}`. The optional content check prevents publishing another window's changes unseen. Set `rollback: true` to restore a previously published version |
+| `POST` | `/amoeba/design/targets/{target}/expert` | Target editing | Provision or resume the caller's private expert for this target and return `{agent_id}` |
+| `POST` | `/amoeba/design/expert-drafts` | Target editing | Apply the conversation's output to the caller's unpublished draft using `{agent_id, path, draft_id, expected_config}`. Existing callers that omit both optional fields create a new draft |
+
+Version history includes the target's current and previous publications and the caller's own unpublished drafts. Each business-tab design WebSocket `user_turn` must carry the top-level `design_draft_id`. The server binds the conversation to that draft and checks edit permission, ownership and publication status before dispatching each turn.
+
+The `frame` target accepts declarative title, accent, density and header style. Business tabs accept a supported template, heading, metric keys, ordered blocks and chart style. Drafts and publication pointers belong to one target. A stale base or expected publication returns HTTP 409 `AMOEBA_DESIGN_CONFLICT`. Catalog and grant changes take effect on save and survive design rollbacks. Static sharing and the original file remain managed in the personal dashboard center.
+
 ## Observability & security
 
 | Method | Path | Auth | Notes |

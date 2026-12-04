@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { amoebaApi, type AmoebaDim } from "../../../api/modules/amoeba";
+import { amoebaDesignApi } from "../../../api/modules/amoebaDesign";
+
+export function readDesignStaticBoard(id: string, signal?: AbortSignal) {
+  return amoebaDesignApi.readStatic(id, signal);
+}
 
 export type {
   AmoebaBusinessUnit,
@@ -62,7 +67,10 @@ export interface BoardQuery<T> {
   reload: () => void;
 }
 
-function useBoardQuery<T>(query: () => Promise<T>): BoardQuery<T> {
+function useBoardQuery<T>(
+  query: () => Promise<T>,
+  keepPreviousData = false,
+): BoardQuery<T> {
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((previous) => previous + 1), []);
   const [result, setResult] = useState<{
@@ -95,7 +103,12 @@ function useBoardQuery<T>(query: () => Promise<T>): BoardQuery<T> {
   }, [query, revision]);
 
   if (result?.query !== query || result.revision !== revision) {
-    return { data: null, loading: true, error: null, reload };
+    return {
+      data: keepPreviousData && result?.query === query ? result.data : null,
+      loading: true,
+      error: null,
+      reload,
+    };
   }
   return { data: result.data, loading: false, error: result.error, reload };
 }
@@ -174,8 +187,11 @@ export function useBoardLeaves({
   );
 }
 
-export function useSharedBoards() {
-  return useBoardQuery(useCallback(() => amoebaApi.sharedBoards(), []));
+export function useSharedBoards(keepPreviousData = false) {
+  return useBoardQuery(
+    useCallback(() => amoebaApi.sharedBoards(), []),
+    keepPreviousData,
+  );
 }
 
 export function useBoardLocale(): "zh" | "en" {

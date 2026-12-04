@@ -76,20 +76,18 @@ def _current_version(db: DatabasePool) -> int:
 
 def _table_columns(db: DatabasePool, table: str) -> set[str]:
     with db.connect() as conn:
-        if db.dialect == "postgresql":
-            rows = conn.execute(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = current_schema() AND table_name = ?",
-                (table,),
-            ).fetchall()
-            names: set[str] = set()
-            for row in rows:
-                if isinstance(row, Mapping):
-                    names.add(str(row["column_name"]))
-                else:
-                    names.add(str(row[0]))
-            return names
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return _connection_table_columns(conn, db.dialect, table)
+
+
+def _connection_table_columns(conn: Any, dialect: str, table: str) -> set[str]:
+    if dialect == "postgresql":
+        rows = conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (table,),
+        ).fetchall()
+        return {str(row["column_name"] if isinstance(row, Mapping) else row[0]) for row in rows}
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return {str(row["name"]) for row in rows}
 
 
@@ -2527,6 +2525,18 @@ def _apply_postgresql_migration(conn: Any, sql: str) -> None:
         conn.execute(stmt)
 
 
+def _apply_amoeba_design_access(conn: Any, dialect: str, sql: str) -> None:
+    add_scope, *rebuild_grants, watermark = _split_sql_statements(sql)
+    objects = _connection_table_columns(conn, dialect, "amoeba_design_objects")
+    grants = _connection_table_columns(conn, dialect, "amoeba_design_grants")
+    if "view_scope" not in objects:
+        conn.execute(add_scope)
+    if not {"access", "department_id"} <= grants:
+        for stmt in rebuild_grants:
+            conn.execute(stmt)
+    conn.execute(watermark)
+
+
 def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
     """Apply one SQLite migration.
 
@@ -2732,7 +2742,7 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
             else:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
-    if version in (32, 33):
+    if version in (32, 33, 40, 41):
         with db.transaction() as conn:
             if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
                 return
@@ -2743,8 +2753,11 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
                 ).fetchone()
                 if max(max_id or 0, seq[0] if seq else 0) > 2147473647:
                     raise ValueError("department IDs cannot be offset within the integer range")
-            for statement in _split_sql_statements(sql):
-                conn.execute(statement)
+            if version == 41:
+                _apply_amoeba_design_access(conn, db.dialect, sql)
+            else:
+                for statement in _split_sql_statements(sql):
+                    conn.execute(statement)
         return
     with db.connect() as conn:
         conn.executescript(sql)
@@ -3006,11 +3019,14 @@ def run_migrations(db: DatabasePool) -> None:
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
-                if version in (32, 33, 35):
+                if version in (32, 33, 35, 40, 41):
                     conn.execute("LOCK TABLE _schema_version IN EXCLUSIVE MODE")
                     if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
                         continue
-                _apply_postgresql_migration(conn, sql)
+                if version == 41:
+                    _apply_amoeba_design_access(conn, db.dialect, sql)
+                else:
+                    _apply_postgresql_migration(conn, sql)
             if version == 3:
                 from octop.infra.db.repos.threads import repair_all_legacy_thread_titles
 

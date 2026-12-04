@@ -58,6 +58,7 @@ import {
 } from "./utils/chromeInstallGate";
 import { isFileToolName } from "./constants";
 import { browserApi } from "../../api/modules/browser";
+import type { DesignVersion } from "../../api/modules/amoebaDesign";
 import { octopThreadsApi } from "../../api/modules/octopThreads";
 import type { TokenUsage } from "../../api/types";
 import type { ChatAttachment } from "./hooks/useChat";
@@ -134,8 +135,16 @@ interface BoardEmbeddedChatProps {
   threadId?: string | null;
   onThreadChange: (id: string | null) => void;
   prepareSend?: (threadId: string, text: string) => Promise<string>;
-  onTurnFinished?: () => void;
+  designDraftId?: string;
+  onTurnFinished?: (
+    threadId: string,
+    completed: boolean,
+    rejected?: boolean,
+  ) => void;
   onBoardVersionSubmitted?: (id: string, path?: string) => void;
+  onDesignDraftCreated?: (draft: DesignVersion) => void;
+  boundDesignPath?: string | null;
+  onSubmitBoundDesign?: (path: string) => Promise<void>;
   additionalFilePaths?: string[];
 }
 
@@ -161,6 +170,8 @@ function ChatPageInner({
   const routeAgentId = embedded ? embedded.agentId : route.agentId;
   const threadId = embedded ? embedded.threadId ?? undefined : route.threadId;
   const isEmbedded = Boolean(embedded);
+  const scopedDesign = Boolean(embedded?.onDesignDraftCreated);
+  const boundDesign = Boolean(embedded?.designDraftId);
   usePluginToolUis({
     agentId: routeAgentId ?? null,
     threadId: threadId ?? null,
@@ -382,12 +393,18 @@ function ChatPageInner({
         antMessage.info(t("chat.streamResumed"));
         return;
       }
-      if (event.kind !== "streamEnd") return;
+      if (event.kind !== "streamEnd" && event.kind !== "turnRejected") return;
       const key = activeThreadId || "__empty__";
       if (event.sessionId !== key || !resolvedAgentId || key === "__empty__") {
         return;
       }
-      onBoardTurnFinished?.();
+      if (!event.paused)
+        onBoardTurnFinished?.(
+          key,
+          event.completed === true,
+          event.kind === "turnRejected",
+        );
+      if (event.kind === "turnRejected") return;
       void fetchAndSyncSessionArtifacts(resolvedAgentId, key);
     });
   }, [activeThreadId, resolvedAgentId, t, onBoardTurnFinished]);
@@ -831,6 +848,7 @@ function ChatPageInner({
   const { handleSend } = useChatSend({
     embedded: embedded && {
       prepareSend: embedded.prepareSend,
+      designDraftId: embedded.designDraftId,
       onThreadChange: embedded.onThreadChange,
       onPreparing: setPreparingSend,
       onSendError: (error, text) => {
@@ -1015,8 +1033,8 @@ function ChatPageInner({
     reclaim: reclaimQueued,
     clear: clearQueued,
   } = useChatMessageQueue({
-    agentId: resolvedAgentId,
-    threadId: activeThreadId,
+    agentId: boundDesign ? null : resolvedAgentId,
+    threadId: boundDesign ? null : activeThreadId,
     isStreaming: isStreaming || membersStillTalking,
     onFlush: flushQueuedItem,
     shouldDeferFlush: shouldDeferQueueFlush,
@@ -2117,11 +2135,11 @@ function ChatPageInner({
                 ) : null
               }
               onSend={wrappedHandleSend}
-              onQueue={enqueueUnlessSharedBusy}
+              onQueue={boundDesign ? undefined : enqueueUnlessSharedBusy}
               queuedItems={displayQueuedItems}
               onRemoveQueued={removeQueued}
               onReclaimQueued={reclaimQueued}
-              onSteerQueued={handleSteerQueued}
+              onSteerQueued={boundDesign ? undefined : handleSteerQueued}
               onCancel={cancelStream}
               onNewChat={
                 embedded ? () => embedded.onThreadChange(null) : handleNewChat
@@ -2159,22 +2177,30 @@ function ChatPageInner({
                   : undefined
               }
               lockThreadSettings={composerSession?.owned === false}
-              availableConnectors={isTeamChat ? undefined : chatConnectors}
-              selectedConnectors={isTeamChat ? [] : selectedConnectors}
+              availableConnectors={
+                isTeamChat || scopedDesign ? undefined : chatConnectors
+              }
+              selectedConnectors={
+                isTeamChat || scopedDesign ? [] : selectedConnectors
+              }
               onConnectorsChange={
-                isTeamChat ? undefined : handleConnectorsChange
+                isTeamChat || scopedDesign ? undefined : handleConnectorsChange
               }
               availableKnowledgeBases={
-                isTeamChat ? undefined : chatKnowledgeBases
+                isTeamChat || scopedDesign ? undefined : chatKnowledgeBases
               }
               selectedKnowledgeBaseIds={
-                isTeamChat ? [] : selectedKnowledgeBaseIds
+                isTeamChat || scopedDesign ? [] : selectedKnowledgeBaseIds
               }
               onKnowledgeBaseIdsChange={
-                isTeamChat ? undefined : handleKnowledgeBaseIdsChange
+                isTeamChat || scopedDesign
+                  ? undefined
+                  : handleKnowledgeBaseIdsChange
               }
-              availableSkills={isTeamChat ? undefined : chatSkills}
-              availableAgents={chatAgentOptions}
+              availableSkills={
+                isTeamChat || scopedDesign ? undefined : chatSkills
+              }
+              availableAgents={scopedDesign ? [] : chatAgentOptions}
               availableExperts={
                 isEmbedded
                   ? []
@@ -2182,7 +2208,9 @@ function ChatPageInner({
                   ? teamExpertOptions
                   : chatAgentOptionsPickable
               }
-              availableSubagents={isTeamChat ? undefined : chatSubagents}
+              availableSubagents={
+                isTeamChat || scopedDesign ? undefined : chatSubagents
+              }
               agentId={resolvedAgentId}
               threadId={activeThreadId}
               managed={isManagedChat}
@@ -2217,6 +2245,9 @@ function ChatPageInner({
             onResizeStart={dockHandleResizeStart}
             addTab={dockAddTab}
             onBoardVersionSubmitted={embedded?.onBoardVersionSubmitted}
+            onDesignDraftCreated={embedded?.onDesignDraftCreated}
+            boundDesignPath={embedded?.boundDesignPath}
+            onSubmitBoundDesign={embedded?.onSubmitBoundDesign}
           />
 
           {!sharedExpertViewer && (

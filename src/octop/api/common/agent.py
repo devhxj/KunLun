@@ -45,6 +45,15 @@ def require_agent_row(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+    if agent_id.startswith("amdesign-"):
+        from octop.infra.agents.experts.amoeba_design import design_expert_target  # noqa: PLC0415
+        from octop.infra.amoeba.design import AmoebaDesign  # noqa: PLC0415
+
+        design_target = design_expert_target(row)
+        if design_target is not None:
+            if row.user_id != user.id or as_user not in (None, user.id):
+                raise OctopError(ErrorCode.FORBIDDEN, "dashboard design expert is private")
+            AmoebaDesign(server.services).require_editor(design_target, user)
     if as_user is not None and as_user != user.id:
         if not user.is_admin:
             raise OctopError(ErrorCode.FORBIDDEN, "as_user requires admin")

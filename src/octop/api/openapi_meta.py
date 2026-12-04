@@ -67,7 +67,7 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "users", "description": "Admin user management, roles, and user groups."},
     {
         "name": "amoeba",
-        "description": "Three-level dashboard: live MCP metrics rolled up within the user's department scope.",
+        "description": "Three-level dashboard: department-scoped metrics, shared HTML snapshots, and independently published V3 frame and tab designs.",
     },
     {
         "name": "agents",
