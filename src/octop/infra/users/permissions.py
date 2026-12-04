@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from octop.infra.errors import ErrorCode, OctopError
+
 
 class PermissionUser(Protocol):
     @property
@@ -273,6 +275,7 @@ PERMISSIONS: dict[str, PermissionDef] = {
         page_en="Models",
     ),
     "storage_backends": _p("storage_backends", "admin", "存储", "Storage"),
+    "memory_defaults": _p("memory_defaults", "admin", "记忆", "Memory"),
     "plugins": _p(
         "plugins",
         "admin",
@@ -521,6 +524,20 @@ def _access_grants(user: PermissionUser) -> list[str]:
     if "amoeba_edit" in grants and "amoeba" not in grants:
         return [*grants, "amoeba"]
     return grants
+
+
+def assert_can_assign_permissions(actor: PermissionUser, permissions: list[str]) -> None:
+    """Non-admin actors may only grant permissions they themselves hold."""
+    if actor.is_admin:
+        return
+    held = set(expand_permission_grants(_access_grants(actor)))
+    missing = sorted(set(expand_permission_grants(permissions)) - held)
+    if missing:
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "cannot grant permissions you do not hold",
+            details={"missing": missing},
+        )
 
 
 def user_has_permission(user: PermissionUser, key: str) -> bool:

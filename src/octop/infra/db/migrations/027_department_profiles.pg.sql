@@ -5,4 +5,4 @@ CREATE TABLE IF NOT EXISTS department_profiles (
   updated_at TEXT NOT NULL
 );
 
-UPDATE _schema_version SET version = 27;
+UPDATE _schema_version SET version = 27 WHERE version < 27;

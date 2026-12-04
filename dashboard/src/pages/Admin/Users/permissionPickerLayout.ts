@@ -40,6 +40,7 @@ const NAV_PERMISSION_CHIPS: readonly {
       "agent_plugins",
       "mbti",
       "memory",
+      "memory_defaults",
     ],
   },
   { key: "channels", labelKey: "nav.channels", permissions: ["channels"] },

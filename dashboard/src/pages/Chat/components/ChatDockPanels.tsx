@@ -21,6 +21,7 @@ interface ChatDockPanelsProps {
   onCloseTab: (id: DockTabId) => void;
   onOpenFile: (path: string, agentId?: string | null) => void;
   onBoardVersionSubmitted?: (id: string, path?: string) => void;
+  onOpenGitHistory?: () => void;
   browserEnvironment: DisplayEnvironment;
   bridgeConnectionId?: string | null;
   threadId?: string | null;
@@ -59,6 +60,7 @@ export default function ChatDockPanels({
   onCloseTab,
   onOpenFile,
   onBoardVersionSubmitted,
+  onOpenGitHistory,
   browserEnvironment,
   bridgeConnectionId = null,
   threadId = null,
@@ -99,6 +101,7 @@ export default function ChatDockPanels({
       onCloseTab={onCloseTab}
       onOpenFile={onOpenFile}
       onBoardVersionSubmitted={onBoardVersionSubmitted}
+      onOpenGitHistory={onOpenGitHistory}
       browserEnvironment={browserEnvironment}
       bridgeConnectionId={bridgeConnectionId}
       threadId={threadId}

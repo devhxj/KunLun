@@ -105,12 +105,73 @@ def test_upgrade_from_034_and_repeat_startup(
     stored = _version(AmoebaBoardVersionRepo(first), user_id)
     migrate.run_migrations(second)
     with second.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 35
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 39
         assert (
             conn.execute("SELECT COUNT(*) FROM departments WHERE is_jiaguan IS NULL").fetchone()[0]
             == 0
         )
     assert AmoebaBoardVersionRepo(second).get(stored.id) == stored
+
+
+@pytest.mark.parametrize("upstream_version", [26, 27])
+def test_upgrade_from_upstream_watermark_with_colliding_department_migrations(
+    pools: tuple[DatabasePool, DatabasePool],
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_version: int,
+) -> None:
+    first, second = pools
+    migrations = dict(migrate._discover(first.dialect))
+    with monkeypatch.context() as patch:
+        base = [(version, path) for version, path in migrations.items() if version <= 25]
+        patch.setattr(migrate, "_discover", lambda dialect: base)
+        patch.setattr(migrate, "_ensure_invite_redemptions_schema", lambda db: None)
+        patch.setattr(migrate, "_ensure_usage_log_preserve_history_schema", lambda db: None)
+        migrate.run_migrations(first)
+
+    user_id = UserRepo(first).create(username="upstream-owner", role="admin")
+    with first.transaction() as conn:
+        conn.execute(
+            "INSERT INTO agents(agent_id, user_id, name, created_at, updated_at) "
+            "VALUES ('upstream-agent', ?, 'Upstream Agent', 1, 1)",
+            (user_id,),
+        )
+        conn.execute(
+            "INSERT INTO usage_log(ts, agent_id, user_id, total_tokens) "
+            "VALUES (1, 'upstream-agent', ?, 42)",
+            (user_id,),
+        )
+
+    # Use the upstream SQL with its original watermarks and without KunLun tables.
+    for version in range(26, upstream_version + 1):
+        new_version = version + 12
+        sql = migrations[new_version].read_text(encoding="utf-8")
+        sql = sql.replace(f"SET version = {new_version};", f"SET version = {version};")
+        with first.connect() as conn:
+            if first.dialect == "postgresql":
+                with conn.transaction():
+                    migrate._apply_postgresql_migration(conn, sql)
+            else:
+                conn.executescript(sql)
+        assert migrate._current_version(first) == version
+    assert not migrate._table_exists(first, "departments")
+
+    migrate.run_migrations(first)
+    migrate.run_migrations(second)
+    with second.transaction() as conn:
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        usage = conn.execute(
+            "SELECT agent_name, username, total_tokens FROM usage_log "
+            "WHERE agent_id = 'upstream-agent'"
+        ).fetchone()
+        assert usage is not None
+        assert (usage["agent_name"], usage["username"], usage["total_tokens"]) == (
+            "Upstream Agent",
+            "upstream-owner",
+            42,
+        )
+    assert {"id_path", "is_jiaguan"} <= migrate._table_columns(second, "departments")
+    assert migrate._table_exists(second, "department_profiles")
+    assert migrate._current_version(second) == 39
 
 
 def test_snapshot_metadata_and_submitter_deletion(db: DatabasePool) -> None:

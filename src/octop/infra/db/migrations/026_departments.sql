@@ -7,4 +7,4 @@ CREATE TABLE IF NOT EXISTS departments (
 
 CREATE INDEX IF NOT EXISTS idx_departments_parent ON departments(parent_id);
 
-UPDATE _schema_version SET version = 26;
+UPDATE _schema_version SET version = 26 WHERE version < 26;

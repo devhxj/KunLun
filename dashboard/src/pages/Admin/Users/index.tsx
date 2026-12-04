@@ -38,14 +38,12 @@ const OAUTH_BRAND_ICONS: Record<OauthAppKind, string> = {
   dingtalk: dingtalkIcon,
 };
 
-function BrandTabIcon({
-  src,
-  size = TAB_ICON_SIZE,
-}: {
-  src: string;
-  size?: number;
-}) {
+function BrandPanelIcon({ src, size = 22 }: { src: string; size?: number }) {
   return <img src={src} alt="" width={size} height={size} draggable={false} />;
+}
+
+function BrandTabIcon({ src }: { src: string }) {
+  return <BrandPanelIcon src={src} size={TAB_ICON_SIZE} />;
 }
 
 const TABS: TabBarItem<TabKey>[] = [
@@ -113,7 +111,7 @@ function OauthTabPanel({ kind }: { kind: OauthAppKind }) {
   return (
     <div className={styles.ssoPanel}>
       <TabPanelHeader
-        icon={<BrandTabIcon src={OAUTH_BRAND_ICONS[kind]} size={22} />}
+        icon={<BrandPanelIcon src={OAUTH_BRAND_ICONS[kind]} />}
         title={t(provider.titleKey)}
         description={t(provider.descKey)}
       />
@@ -152,7 +150,7 @@ function AdminUsersPageBody() {
     body = (
       <div className={styles.ssoPanel}>
         <TabPanelHeader
-          icon={<BrandTabIcon src={openidIcon} size={22} />}
+          icon={<BrandPanelIcon src={openidIcon} />}
           title={t("adminSso.oidcTitle")}
           description={t("adminSso.oidcDesc")}
         />
@@ -183,7 +181,12 @@ function AdminUsersPageBody() {
       title={t("pageShell.adminUsers.title")}
       subtitle={t("pageShell.adminUsers.subtitle")}
       tabBar={
-        <TabBar tabs={allowedTabs} activeKey={activeTab} onChange={selectTab} />
+        <TabBar
+          plain
+          tabs={allowedTabs}
+          activeKey={activeTab}
+          onChange={selectTab}
+        />
       }
     >
       {body}
