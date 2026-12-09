@@ -1,11 +1,13 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DesignVersion,
@@ -17,6 +19,7 @@ const api = vi.hoisted(() => ({
   history: vi.fn(),
   save: vi.fn(),
   publish: vi.fn(),
+  editFrame: vi.fn(),
 }));
 vi.mock("../../../api/modules/amoebaDesign", () => ({ amoebaDesignApi: api }));
 vi.mock("../../../hooks/useServerTimezone", () => ({
@@ -24,13 +27,11 @@ vi.mock("../../../hooks/useServerTimezone", () => ({
 }));
 vi.mock("./DesignExpertPanel", () => ({
   default: ({
-    reference,
     draftId,
     onDraftCreated,
   }: {
     draftId?: string;
     onDraftCreated: (draft: DesignVersion) => void;
-    reference: { base_version_id: string | null; config: TabConfig };
   }) => (
     <>
       <input aria-label="expertDraft" />
@@ -40,7 +41,6 @@ vi.mock("./DesignExpertPanel", () => ({
       >
         Submit expert draft
       </button>
-      <output aria-label="expertReference">{JSON.stringify(reference)}</output>
     </>
   ),
 }));
@@ -132,6 +132,187 @@ describe("DesignEditor", () => {
     });
   });
 
+  it("locks the old draft as soon as navigation selects another draft of the same tab", async () => {
+    const second = { ...draft, id: "draft-two" };
+    api.history.mockResolvedValueOnce({
+      active_id: live.id,
+      versions: [draft, live],
+    });
+    let finish!: (result: {
+      active_id: string;
+      versions: DesignVersion[];
+    }) => void;
+    api.history.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    function NavigateDraft() {
+      const navigate = useNavigate();
+      return (
+        <button onClick={() => navigate("/?design=finance&draft=draft-two")}>
+          Next draft
+        </button>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={["/?design=finance&draft=draft-id"]}>
+        <NavigateDraft />
+        <DesignEditor
+          target="finance"
+          name="Finance"
+          onPreview={vi.fn()}
+          onPublished={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByLabelText("expertDraftId")).toHaveTextContent(
+      draft.id,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next draft" }));
+    expect(screen.queryByLabelText("expertDraftId")).toBeNull();
+    expect(screen.queryByRole("button", { name: "publish" })).toBeNull();
+    await act(async () =>
+      finish({ active_id: live.id, versions: [second, live] }),
+    );
+    expect(await screen.findByLabelText("expertDraftId")).toHaveTextContent(
+      second.id,
+    );
+  });
+
+  it("keeps the editor closed when an earlier draft creation finishes", async () => {
+    let finish!: (result: DesignVersion) => void;
+    api.save.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const navigateDraft = vi.fn();
+    const view = render(
+      <MemoryRouter>
+        <DesignEditor
+          target="finance"
+          name="Finance"
+          onDraftTargetChange={navigateDraft}
+          onPreview={vi.fn()}
+          onPublished={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "newDraft" }));
+    const modal = await screen.findByRole("dialog", { name: "newDraftTitle" });
+    fireEvent.change(within(modal).getByLabelText("draftName"), {
+      target: { value: "New draft" },
+    });
+    fireEvent.click(within(modal).getByRole("button", { name: "create" }));
+    expect(api.save).toHaveBeenCalledOnce();
+    view.unmount();
+    await act(async () => finish(draft));
+    expect(navigateDraft).not.toHaveBeenCalled();
+  });
+
+  it("publishes only the previewed draft revision and sends its generation guard", async () => {
+    const edited = {
+      ...draft,
+      revision: 3,
+      base_generation: 7,
+      base_active_id: live.id,
+    };
+    api.history.mockResolvedValue({
+      active_id: live.id,
+      publication_generation: 7,
+      versions: [edited, live],
+    });
+    api.publish.mockResolvedValue({ ...edited, published: true });
+    const props: ComponentProps<typeof DesignEditor> = {
+      target: "finance",
+      name: "Finance",
+      onPreview: vi.fn(),
+      onPublished: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const ui = (revision: number) => (
+      <MemoryRouter initialEntries={["/?design=finance&draft=draft-id"]}>
+        <DesignEditor {...props} rendered={{ versionId: draft.id, revision }} />
+      </MemoryRouter>
+    );
+    const view = render(ui(2));
+    expect(
+      await screen.findByRole("button", { name: "publish" }),
+    ).toBeDisabled();
+    view.rerender(ui(3));
+    click("publish");
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", { name: "confirmTitle" }),
+      ).getByRole("button", { name: "confirm" }),
+    );
+    await waitFor(() =>
+      expect(api.publish).toHaveBeenCalledWith(
+        "finance",
+        draft.id,
+        live.id,
+        false,
+        edited.config,
+        {
+          expected_revision: 3,
+          expected_generation: 7,
+          operation_id: expect.any(String),
+        },
+      ),
+    );
+  });
+
+  it("applies frame form changes to the selected revision of the same frame draft", async () => {
+    const original = {
+      ...live,
+      target: "frame",
+      id: "frame-published",
+      config: {
+        title: "湖北销售三级看板",
+        accent: "#c8102e",
+        density: "comfortable" as const,
+      },
+    };
+    const pending = {
+      ...original,
+      id: "frame-draft",
+      name: "Frame draft",
+      base_version_id: original.id,
+      revision: 2,
+      published: false,
+    };
+    api.history.mockResolvedValue({
+      active_id: original.id,
+      versions: [pending, original],
+    });
+    api.editFrame.mockResolvedValue({
+      ...pending,
+      revision: 3,
+      config: { ...pending.config, density: "compact" },
+    });
+    show("/?design=frame&draft=frame-draft", "frame");
+    expect(await screen.findByLabelText("expertDraftId")).toHaveTextContent(
+      "frame-draft",
+    );
+    click("viewConfig");
+    await choose("density", "compact");
+    click("apply");
+    await waitFor(() =>
+      expect(api.editFrame).toHaveBeenCalledWith(
+        "frame-draft",
+        2,
+        expect.any(String),
+        { ...pending.config, density: "compact" },
+      ),
+    );
+    expect(api.save).not.toHaveBeenCalled();
+  });
+
   it("keeps the baseline locked and only offers draft creation and history", async () => {
     const { onClose, onPreview } = show("/?design=finance");
     expect(await screen.findByText("locked")).toBeInTheDocument();
@@ -141,7 +322,7 @@ describe("DesignEditor", () => {
         .getAllByRole("button")
         .map((button) => button.textContent)
         .sort(),
-    ).toEqual(["history", "newDraft"]);
+    ).toEqual(["newDraft", "short.history"]);
     expect(screen.queryByLabelText("expertDraft")).not.toBeInTheDocument();
     expect(onPreview).toHaveBeenLastCalledWith(null);
     const close = screen.getByRole("button", { name: "close" });
@@ -277,9 +458,6 @@ describe("DesignEditor", () => {
       live.id,
     );
     expect(screen.getByLabelText("expertDraftId")).toHaveTextContent(saved.id);
-    expect(
-      JSON.parse(screen.getByLabelText("expertReference").textContent ?? "{}"),
-    ).toEqual({ base_version_id: live.id, config: live.config });
     expect(onPreview).toHaveBeenLastCalledWith(live.config);
     click("Submit expert draft");
     expect(onPreview).toHaveBeenLastCalledWith(draft.config);
@@ -341,6 +519,7 @@ describe("DesignEditor", () => {
       id: "new-live",
       config: { ...config, heading: "其他人发布" },
     };
+    const mergedConfig = { ...draft.config, heading: next.config.heading };
     api.history.mockResolvedValueOnce({
       active_id: next.id,
       versions: [next, draft, live],
@@ -348,6 +527,7 @@ describe("DesignEditor", () => {
     api.save.mockResolvedValue({
       ...draft,
       id: "rebased",
+      config: mergedConfig,
       base_version_id: next.id,
     });
     click("rebase");
@@ -357,9 +537,6 @@ describe("DesignEditor", () => {
       ),
     );
     expect(
-      JSON.parse(screen.getByLabelText("expertReference").textContent ?? "{}"),
-    ).toEqual({ base_version_id: next.id, config: draft.config });
-    expect(
       screen.queryByRole("button", { name: "save" }),
     ).not.toBeInTheDocument();
     expect(
@@ -368,7 +545,7 @@ describe("DesignEditor", () => {
     expect(api.save).toHaveBeenCalledWith(
       "finance",
       draft.name,
-      draft.config,
+      mergedConfig,
       next.id,
     );
     api.publish.mockResolvedValue({
@@ -386,7 +563,7 @@ describe("DesignEditor", () => {
       "rebased",
       next.id,
       false,
-      draft.config,
+      mergedConfig,
     );
   });
 
@@ -399,14 +576,29 @@ describe("DesignEditor", () => {
     };
     api.history.mockResolvedValue({ active_id: frame.id, versions: [frame] });
     const { onPreview } = show("/?design=frame", "frame");
-    const composer = await screen.findByLabelText("expertDraft");
-    fireEvent.change(composer, { target: { value: "Make the title shorter" } });
+    await screen.findByText("locked");
     click("viewConfig");
     const editor = await screen.findByRole("dialog", { name: "viewConfig" });
     fireEvent.change(within(editor).getByLabelText("title"), {
       target: { value: "Canceled" },
     });
+    fireEvent.click(within(editor).getByRole("button", { name: "preview" }));
+    expect(onPreview).toHaveBeenLastCalledWith({
+      ...frame.config,
+      title: "Canceled",
+    });
+    click("common.back");
+    expect(screen.getByLabelText("title")).toHaveValue("Canceled");
+    fireEvent.change(screen.getByLabelText("title"), {
+      target: { value: "Another preview" },
+    });
+    click("preview");
+    expect(onPreview).toHaveBeenLastCalledWith({
+      ...frame.config,
+      title: "Another preview",
+    });
     click("cancel");
+    expect(onPreview).toHaveBeenLastCalledWith(null);
     click("viewConfig");
     expect(await screen.findByLabelText("title")).toHaveValue("看板");
     fireEvent.change(screen.getByLabelText("title"), {
@@ -415,12 +607,23 @@ describe("DesignEditor", () => {
     fireEvent.change(screen.getByLabelText("versionName"), {
       target: { value: "简化标题" },
     });
-    click("apply");
-    expect(screen.getByLabelText("expertDraft")).toBe(composer);
-    expect(composer).toHaveValue("Make the title shorter");
     click("preview");
+    click("apply");
+    expect(screen.queryByLabelText("expertDraft")).not.toBeInTheDocument();
     const edited = { ...frame.config, title: "经营" };
     expect(onPreview).toHaveBeenLastCalledWith(edited);
+    expect(
+      screen.queryByRole("button", { name: "preview" }),
+    ).not.toBeInTheDocument();
+    click("viewConfig");
+    fireEvent.change(screen.getByLabelText("title"), {
+      target: { value: "临时标题" },
+    });
+    click("preview");
+    click("cancel");
+    expect(onPreview).toHaveBeenLastCalledWith(edited);
+    expect(api.save).not.toHaveBeenCalled();
+    expect(api.publish).not.toHaveBeenCalled();
     api.save.mockResolvedValue({
       ...frame,
       id: "frame-draft",
@@ -468,13 +671,13 @@ describe("DesignEditor", () => {
     fireEvent.change(screen.getByLabelText("versionName"), {
       target: { value: "紧凑页眉" },
     });
-    click("apply");
     click("preview");
     expect(onPreview).toHaveBeenLastCalledWith({
       ...frame.config,
       density: "compact",
       headerStyle: "tinted",
     });
+    click("apply");
     api.save.mockRejectedValue(
       new Error(
         'Request failed: 403 Forbidden - {"error":{"code":"FORBIDDEN"}}',

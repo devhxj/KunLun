@@ -151,6 +151,40 @@ def test_ordinary_expert_does_not_list_other_users_shared_experts(tmp_path: Path
     assert [entry.agent_id for entry in peers] == ["private"]
 
 
+async def test_same_owner_cannot_call_design_expert_as_peer(tmp_path: Path) -> None:
+    mgr, rows = _registry(tmp_path)
+    agent_id = "amdesign-3-tabs"
+    rows[agent_id] = _row(user_id=3)
+    rows[agent_id].agent_id = agent_id
+    rows[agent_id].template_name = "amoeba-tab-designer"
+    designer = MagicMock()
+    designer.call = AsyncMock()
+    with patch("octop_harness.manager.HarnessAgent", return_value=designer):
+        mgr.create_agent(
+            _config(tmp_path / "designer", name="designer"),
+            agent_id=agent_id,
+            metadata={"user_id": 3, "display_name": "Designer"},
+        )
+    _wire(mgr, rows)
+
+    assert mgr.team.resolve_peer(3, "Designer", exclude_agent_id="mine") is None
+    with pytest.raises(ValueError, match="dashboard design experts cannot receive peer calls"):
+        await mgr.team.call_peer(
+            from_agent_id="mine", to_agent_id=agent_id, message="Review this", user_id=3
+        )
+    with pytest.raises(ValueError, match="dashboard design experts cannot receive peer calls"):
+        await mgr.team._invoke_peer(
+            from_agent_id="mine",
+            to_agent_id=agent_id,
+            message="Previously queued",
+            user_id=3,
+            source="inbox",
+            source_thread_id="old-thread",
+            source_session_key=None,
+        )
+    designer.call.assert_not_awaited()
+
+
 def test_wire_twice_does_not_duplicate_members(tmp_path: Path) -> None:
     mgr, rows = _registry(tmp_path)
     _wire(mgr, rows)

@@ -210,7 +210,7 @@ class AgentRepo:
         kind: str | None = None,
         include_disabled: bool = True,
     ) -> int:
-        sql = "SELECT COUNT(*) AS c FROM agents WHERE user_id = ?"
+        sql = "SELECT COUNT(*) AS c FROM agents WHERE user_id = ? AND COALESCE(last_state, '') <> 'archived'"
         params: list[object] = [user_id]
         if kind is not None:
             sql += " AND kind = ?"

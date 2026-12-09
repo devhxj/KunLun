@@ -19,12 +19,19 @@ from octop.infra.amoeba.aggregate import (
     build_overview,
     build_unit_comparison,
     build_unit_values,
+    supported_metric_keys,
 )
 from octop.infra.amoeba.builtin_metrics import ensure_missing_metrics
 from octop.infra.amoeba.formula import FormulaError, formula_dependencies
 from octop.infra.amoeba.hierarchy import BoardHierarchy, BusinessLevel
 from octop.infra.amoeba.insights import build_insights
-from octop.infra.amoeba.live import employee_top_five, query_board_data
+from octop.infra.amoeba.live import (
+    employee_top_five,
+    load_business_board_metrics,
+    query_board_data,
+    require_source_catalog,
+    source_board_metrics,
+)
 from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
 from octop.infra.amoeba.shared_boards import (
     MAX_HTML_BYTES,
@@ -51,6 +58,15 @@ ReportingDate = Annotated[
 
 
 ReportingPeriod = tuple[str, date | None, date | None]
+MetricSource = Annotated[
+    Literal["mcp", "business"] | None,
+    Query(
+        description=(
+            "Use the live MCP catalog ('mcp') or combine live metrics with the configured "
+            "business metrics and formulas ('business')."
+        )
+    ),
+]
 
 
 def _reporting_period(
@@ -443,7 +459,8 @@ async def get_hierarchy(
     description=(
         "Rolled-up KPI cards for the visible department scope, with an optional core-metric "
         "comparison of reporting units. `latest_reported_date` is the most recent day with "
-        "a scoped actual in the source query window through `asof`."
+        "a scoped actual in the source query window through `asof`. In business mode, "
+        "`supported_metric_keys` lists source and derivable metric keys regardless of reporting."
     ),
 )
 async def get_overview(
@@ -453,23 +470,50 @@ async def get_overview(
     include_unit_values: bool = Query(
         default=False, description="Include period values by business-level descendant for ranking"
     ),
+    source: MetricSource = None,
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     dim, reporting_date, range_start = period
     repo = _repo(server)
-    await _run(_ensure_catalog, server)
     departments = await _run(_dept_repo(server).list_all)
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
+    store = _store(server)
+    connection = None
+    actual_keys = None
+    empty: dict[str, Any] = {
+        "asof": None,
+        "dim": dim,
+        "period_days": 0,
+        "groups": [],
+        "metrics": {},
+    }
+    if source == "mcp":
+        connection, catalog = await require_source_catalog(store)
+        metrics = source_board_metrics(catalog)
+    elif source == "business":
+        if not scope:
+            return {**empty, "supported_metric_keys": []}
+        connection, metrics, actual_keys = await load_business_board_metrics(store, repo)
+        empty["supported_metric_keys"] = supported_metric_keys(metrics, actual_keys)
+    else:
+        await _run(_ensure_catalog, server)
+        metrics = await _run(repo.list_metrics) if scope else []
     if not scope:
-        return {"asof": None, "dim": dim, "period_days": 0, "groups": [], "metrics": {}}
-    metrics = await _run(repo.list_metrics)
+        return empty
     data, asof = await query_board_data(
-        server.services, _store(server), scope, metrics, reporting_date, range_start
+        server.services,
+        store,
+        scope,
+        metrics,
+        reporting_date,
+        range_start,
+        connection=connection,
+        actual_keys=actual_keys,
     )
     if asof is None:
-        return {"asof": None, "dim": dim, "period_days": 0, "groups": [], "metrics": {}}
+        return empty
     overview = await _run(
         build_overview,
         data,
@@ -478,8 +522,12 @@ async def get_overview(
         asof=asof,
         dim=dim,
         range_start=range_start,
+        include_groups=source != "mcp",
+        actual_keys=actual_keys,
     )
     overview["latest_reported_date"] = data.latest_reported_date
+    if source == "business":
+        overview["supported_metric_keys"] = empty["supported_metric_keys"]
     if include_comparison:
         overview["comparison"] = await _run(
             build_unit_comparison,
@@ -491,6 +539,8 @@ async def get_overview(
             asof=asof,
             dim=dim,
             range_start=range_start,
+            all_metrics=source == "mcp",
+            actual_keys=actual_keys,
         )
     if include_unit_values:
         overview["unit_values"] = await _run(
@@ -503,6 +553,7 @@ async def get_overview(
             asof=asof,
             dim=dim,
             range_start=range_start,
+            actual_keys=actual_keys,
         )
     return cast(dict[str, Any], overview)
 
@@ -516,6 +567,7 @@ async def get_metric_detail(
     metric_key: str,
     period: Annotated[ReportingPeriod, Depends(_reporting_period)],
     dept: DepartmentId | None = Query(default=None),
+    source: MetricSource = None,
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
@@ -526,9 +578,29 @@ async def get_metric_detail(
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
     if not scope:
         raise OctopError(ErrorCode.NOT_FOUND, "no data in scope")
-    metrics = await _run(repo.list_metrics)
+    store = _store(server)
+    connection = None
+    actual_keys = None
+    if source == "mcp":
+        connection, catalog = await require_source_catalog(store)
+        if metric_key not in catalog:
+            raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
+        metrics = source_board_metrics(catalog)
+    elif source == "business":
+        connection, metrics, actual_keys = await load_business_board_metrics(store, repo)
+        if not any(row.metric_key == metric_key for row in metrics):
+            raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
+    else:
+        metrics = await _run(repo.list_metrics)
     data, asof = await query_board_data(
-        server.services, _store(server), scope, metrics, reporting_date, range_start
+        server.services,
+        store,
+        scope,
+        metrics,
+        reporting_date,
+        range_start,
+        connection=connection,
+        actual_keys=actual_keys,
     )
     if asof is None:
         raise OctopError(ErrorCode.NOT_FOUND, "no data in scope")
@@ -542,6 +614,7 @@ async def get_metric_detail(
         asof=asof,
         dim=dim,
         range_start=range_start,
+        actual_keys=actual_keys,
     )
     if detail is None:
         raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
@@ -599,22 +672,41 @@ async def get_leaves(
     period: Annotated[ReportingPeriod, Depends(_reporting_period)],
     metric: str = Query(default="oil"),
     dept: DepartmentId | None = Query(default=None),
+    source: MetricSource = None,
     user: Any = Depends(current_user),
     _: Any = Depends(require_permission("amoeba")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     dim, reporting_date, range_start = period
     repo = _repo(server)
-    await _run(_ensure_catalog, server)
-    metrics = await _run(repo.list_metrics)
-    if not any(m.metric_key == metric for m in metrics):
-        raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
     departments = await _run(_dept_repo(server).list_all)
     scope = await _run(_scope_ids, user=user, repo=repo, dept=dept, departments=departments)
+    store = _store(server)
+    connection = None
+    actual_keys = None
+    if source == "mcp":
+        connection, catalog = await require_source_catalog(store)
+        metrics = source_board_metrics(catalog)
+    elif source == "business":
+        if not scope:
+            return {"rows": []}
+        connection, metrics, actual_keys = await load_business_board_metrics(store, repo)
+    else:
+        await _run(_ensure_catalog, server)
+        metrics = await _run(repo.list_metrics)
+    if not any(m.metric_key == metric for m in metrics):
+        raise OctopError(ErrorCode.NOT_FOUND, "metric not found")
     if not scope:
         return {"rows": []}
     data, asof = await query_board_data(
-        server.services, _store(server), scope, metrics, reporting_date, range_start
+        server.services,
+        store,
+        scope,
+        metrics,
+        reporting_date,
+        range_start,
+        connection=connection,
+        actual_keys=actual_keys,
     )
     if asof is None:
         return {"rows": []}
@@ -628,6 +720,7 @@ async def get_leaves(
         asof=asof,
         dim=dim,
         range_start=range_start,
+        actual_keys=actual_keys,
     )
     if rows is None:
         raise OctopError(ErrorCode.NOT_FOUND, "metric not found")

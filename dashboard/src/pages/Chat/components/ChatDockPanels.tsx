@@ -21,7 +21,6 @@ interface ChatDockPanelsProps {
   onSelectTab: (id: DockTabId) => void;
   onCloseTab: (id: DockTabId) => void;
   onOpenFile: (path: string, agentId?: string | null) => void;
-  onBoardVersionSubmitted?: (id: string, path?: string) => void;
   onOpenGitHistory?: () => void;
   onDesignDraftCreated?: (draft: DesignVersion) => void;
   boundDesignPath?: string | null;
@@ -63,7 +62,6 @@ export default function ChatDockPanels({
   onSelectTab,
   onCloseTab,
   onOpenFile,
-  onBoardVersionSubmitted,
   onOpenGitHistory,
   onDesignDraftCreated,
   boundDesignPath,
@@ -107,7 +105,6 @@ export default function ChatDockPanels({
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
       onOpenFile={onOpenFile}
-      onBoardVersionSubmitted={onBoardVersionSubmitted}
       onOpenGitHistory={onOpenGitHistory}
       onDesignDraftCreated={onDesignDraftCreated}
       boundDesignPath={boundDesignPath}

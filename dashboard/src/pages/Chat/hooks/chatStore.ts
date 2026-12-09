@@ -3731,6 +3731,7 @@ export async function resumeHitl(
   dismissed = false,
   hitlPolicy?: { mode: string; tools?: string[] },
   pendingId?: string,
+  designDraftId?: string,
 ): Promise<void> {
   const state = getOrCreate(sessionId);
   const live = liveSockets.get(sessionId);
@@ -3818,6 +3819,7 @@ export async function resumeHitl(
       body: JSON.stringify({
         thread_id: threadId,
         decisions,
+        ...(designDraftId ? { design_draft_id: designDraftId } : {}),
         ...(pendingId ? { pending_id: pendingId } : {}),
         ...(hitlPolicy ? { hitl_policy: hitlPolicy } : {}),
       }),

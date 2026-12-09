@@ -14,7 +14,7 @@ const PersonalizationPage = lazy(
 );
 const ACPPage = lazy(() => import("../pages/Agent/ACP"));
 const TokenUsagePage = lazy(() => import("../pages/Control/TokenUsage"));
-const BoardHost = lazy(() => import("../pages/Amoeba/design/BoardEntry"));
+const AmoebaBoard = lazy(() => import("../pages/Amoeba/design/BoardEntry"));
 const MyStaticBoardsPage = lazy(() => import("../pages/MyStaticBoards"));
 
 // Lazy-loaded pages — Control
@@ -192,7 +192,7 @@ export const routeConfigs: RouteConfig[] = [
     element: <RedirectPreserveSearch to="/personalization/skills" />,
   },
   { path: "/token-usage", element: <TokenUsagePage /> },
-  { path: "/amoeba", element: <BoardHost /> },
+  { path: "/amoeba", element: <AmoebaBoard /> },
   { path: "/my-static-boards", element: <MyStaticBoardsPage /> },
 
   // Control (RequirePermission via pathPermissionKeys in MainLayout)

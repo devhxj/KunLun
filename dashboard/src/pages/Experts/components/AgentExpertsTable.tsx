@@ -64,6 +64,7 @@ import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import type { PublishedExpert } from "../../../api/modules/publishedExperts";
 import PublishTemplateButton from "./PublishTemplateButton";
 import AgentMoreActions from "./AgentMoreActions";
+import { designExpertPath } from "../../../utils/designExpertPath";
 
 const STATE_COLORS: Record<string, string> = {
   running: "success",
@@ -275,7 +276,11 @@ export default function AgentExpertsTable({
   );
 
   const handleOpenChat = useCallback(
-    (agentId: string) => {
+    (agentId: string, designPath: string | null) => {
+      if (designPath) {
+        navigate(designPath);
+        return;
+      }
       setActiveAgent(agentId);
       navigate(`/chat/${agentId}`);
     },
@@ -467,6 +472,7 @@ export default function AgentExpertsTable({
         const state = localStates[row.agent_id] ?? row.state;
         const isTransient = TRANSIENT.has(state);
         const chatReady = isAgentChatReady(state);
+        const designPath = designExpertPath(row.template_name);
         const canManage = canManageExpert(row, user);
         const deleteConfirm = expertDeleteConfirm(row, t);
         return (
@@ -557,14 +563,16 @@ export default function AgentExpertsTable({
                 />
               </>
             )}
-            {chatReady ? (
+            {chatReady || designPath ? (
               <button
                 type="button"
                 className={styles.tableChatBtn}
-                onClick={() => handleOpenChat(row.agent_id)}
+                onClick={() => handleOpenChat(row.agent_id, designPath)}
               >
                 <MessageSquare size={13} />
-                {t("experts.openChat", "对话")}
+                {designPath
+                  ? t("amoeba.designHost.editBoard")
+                  : t("experts.openChat", "对话")}
                 <ChevronRight size={13} />
               </button>
             ) : canManage &&

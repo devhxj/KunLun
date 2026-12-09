@@ -30,7 +30,13 @@ class _RouterMount:
     tags: Sequence[str]
 
 
-_NO_CACHE_DASHBOARD_NAMES = frozenset({"sw.js", "manifest.json", "index.html"})
+_BOARD_FRAME_HTML = "amoeba-frame.html"
+_NO_CACHE_DASHBOARD_NAMES = frozenset({"sw.js", "manifest.json", "index.html", _BOARD_FRAME_HTML})
+_BOARD_FRAME_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self'; frame-ancestors 'self'; "
+    "base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-modals"
+)
 
 
 def dashboard_cache_control(full_path: str) -> str | None:
@@ -53,6 +59,11 @@ def _dashboard_response(path: Path, full_path: str) -> FileResponse:
     cache_control = dashboard_cache_control(full_path)
     if cache_control is not None:
         response.headers["Cache-Control"] = cache_control
+    if full_path == _BOARD_FRAME_HTML:
+        response.headers["Content-Security-Policy"] = _BOARD_FRAME_POLICY
+    elif full_path.startswith("assets/") and path.suffix in {".js", ".css", ".woff", ".woff2"}:
+        # Bundled renderer modules and fonts load in an opaque-origin sandbox.
+        response.headers["Access-Control-Allow-Origin"] = "null"
     return response
 
 
@@ -63,7 +74,7 @@ def is_dashboard_asset_path(full_path: str) -> bool:
     editor tree. Returning ``index.html`` for either makes the browser treat
     HTML as a script or worker.
     """
-    return full_path.startswith(("assets/", "monaco/"))
+    return full_path == _BOARD_FRAME_HTML or full_path.startswith(("assets/", "monaco/"))
 
 
 def _dashboard_fallback(index_file: Path, full_path: str) -> FileResponse:
@@ -179,7 +190,6 @@ def build_app(server: OctopServer) -> FastAPI:
         amoeba,
         amoeba_design,
         amoeba_design_experts,
-        amoeba_versions,
         app_config,
         auth,
         auth_device,
@@ -273,7 +283,6 @@ def build_app(server: OctopServer) -> FastAPI:
             _RouterMount(amoeba.router, "/api/amoeba", ["amoeba"]),
             _RouterMount(amoeba_design.router, "/api/amoeba", ["amoeba"]),
             _RouterMount(amoeba_design_experts.router, "/api/amoeba", ["amoeba"]),
-            _RouterMount(amoeba_versions.router, "/api/amoeba", ["amoeba"]),
             _RouterMount(users.router, "/api/users", ["users"]),
             _RouterMount(agents.router, "/api/agents", ["agents"]),
             _RouterMount(agent_tools.router, "/api", ["agents"]),

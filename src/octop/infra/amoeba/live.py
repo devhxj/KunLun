@@ -4,15 +4,77 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from math import isfinite
 from typing import Protocol, TypedDict
 from zoneinfo import ZoneInfo
 
 from octop.infra.amoeba import source
+from octop.infra.amoeba.builtin_metrics import ensure_missing_metrics
 from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
-from octop.infra.db.repos.amoeba import AmoebaMetricRow, BudgetRow, SnapshotRow
+from octop.infra.db.repos.amoeba import AmoebaMetricRow, AmoebaRepo, BudgetRow, SnapshotRow
 from octop.infra.db.services import SharedServices
+from octop.infra.errors import ErrorCode, OctopError
+
+
+async def require_source_catalog(
+    store: AmoebaSourceSettingsStore,
+    *,
+    allow_empty: bool = False,
+) -> tuple[tuple[str, str], dict[str, source.SourceMetric]]:
+    connection = await asyncio.to_thread(store.board_connection)
+    if connection is None:
+        raise OctopError.localized(ErrorCode.AMOEBA_SOURCE_NOT_CONFIGURED)
+    catalog = await source.fetch_metric_catalog(*connection)
+    if catalog is None or (not catalog and not allow_empty):
+        raise OctopError.localized(
+            ErrorCode.AMOEBA_SYNC_FAILED, details={"reason": "metric_catalog_unavailable"}
+        )
+    return connection, catalog
+
+
+def source_board_metrics(catalog: dict[str, source.SourceMetric]) -> list[AmoebaMetricRow]:
+    return [
+        AmoebaMetricRow(
+            metric_key=metric["metric_key"],
+            name_zh=metric["name"],
+            name_en=metric["name"],
+            unit=metric["unit"],
+            category="",
+            formula="",
+            note_zh=metric["definition"],
+            note_en=metric["definition"],
+            format="number",
+            agg=metric["aggregation"],
+            color="",
+            sort=index,
+            enabled=True,
+            builtin=False,
+        )
+        for index, metric in enumerate(catalog.values())
+    ]
+
+
+async def load_business_board_metrics(
+    store: AmoebaSourceSettingsStore, repo: AmoebaRepo
+) -> tuple[tuple[str, str], list[AmoebaMetricRow], set[str]]:
+    """Merge live coverage with local presentation and formula settings."""
+    connection, catalog = await require_source_catalog(store, allow_empty=True)
+    await asyncio.to_thread(ensure_missing_metrics, repo)
+    stored = await asyncio.to_thread(repo.list_metrics, include_disabled=True)
+    actual_keys = set(catalog).difference(row.metric_key for row in stored if not row.enabled)
+    metrics = {row.metric_key: row for row in stored if row.enabled}
+    for remote in source_board_metrics(catalog):
+        key = remote.metric_key
+        if key not in actual_keys:
+            continue
+        local = metrics.get(key)
+        if local is None:
+            metrics[key] = remote
+        elif remote.agg in ("sum", "last"):
+            metrics[key] = replace(local, agg=remote.agg)
+    return connection, list(metrics.values()), actual_keys
 
 
 class EmployeePay(TypedDict):
@@ -38,7 +100,10 @@ async def employee_top_five(
     pay: dict[str, dict[int, float]] = {}
     names: dict[str, str] = {}
     for row in rows:
-        station = keys.get(str(row.get("unit_key", "")))
+        if not isinstance(row, dict):
+            continue
+        unit = row.get("unit_key")
+        station = keys.get(unit) if isinstance(unit, str) else None
         person, name, amount = row.get("employee_id"), row.get("name"), row.get("amount")
         if (
             station is None
@@ -185,6 +250,9 @@ async def query_board_data(
     metrics: list[AmoebaMetricRow],
     reporting_date: date | None = None,
     range_start: date | None = None,
+    *,
+    connection: tuple[str, str] | None = None,
+    actual_keys: set[str] | None = None,
 ) -> tuple[LiveBoardData, date | None]:
     if not department_ids:
         return LiveBoardData([], []), None
@@ -193,7 +261,8 @@ async def query_board_data(
     )
     if not unit_keys:
         return LiveBoardData([], []), None
-    connection = await asyncio.to_thread(store.board_connection)
+    if connection is None:
+        connection = await asyncio.to_thread(store.board_connection)
     if connection is None:
         return LiveBoardData([], []), None
     url, token = connection
@@ -208,7 +277,9 @@ async def query_board_data(
             first_day = min(first_day, date.fromordinal(max(1, range_start.toordinal() - days)))
     start = first_day.isoformat()
     end = (reporting_date or today).isoformat()
-    metric_keys = [metric.metric_key for metric in metrics if not metric.formula]
+    metric_keys = [metric.metric_key for metric in actual_metrics(metrics, actual_keys)]
+    if actual_keys is not None and not metric_keys:
+        return LiveBoardData([], []), reporting_date
     data = await source.fetch_board_data(
         url,
         token,
@@ -220,7 +291,10 @@ async def query_board_data(
     snapshots: list[SnapshotRow] = []
     latest: date | None = None
     for row in data["rows"]:
-        dept = unit_keys.get(str(row.get("unit_key", "")))
+        if not isinstance(row, dict):
+            continue
+        unit = row.get("unit_key")
+        dept = unit_keys.get(unit) if isinstance(unit, str) else None
         day = row.get("date")
         key = row.get("metric_key")
         value = row.get("value")
@@ -248,8 +322,12 @@ async def query_board_data(
     periods = [asof.strftime("%Y-%m"), str(asof.year)]
     budget_keys = [metric.metric_key for metric in metrics]
     budgets: list[BudgetRow] = []
-    for row in data.get("budgets", []):
-        dept = unit_keys.get(str(row.get("unit_key", "")))
+    budget_rows = data.get("budgets")
+    for row in budget_rows if isinstance(budget_rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        unit = row.get("unit_key")
+        dept = unit_keys.get(unit) if isinstance(unit, str) else None
         period = row.get("period")
         key = row.get("metric_key")
         value = row.get("value")
@@ -258,7 +336,16 @@ async def query_board_data(
             and period in periods
             and key in budget_keys
             and isinstance(value, (int, float))
+            and not isinstance(value, bool)
             and isfinite(value)
         ):
             budgets.append((dept, period, key, float(value)))
     return LiveBoardData(snapshots, budgets, latest.isoformat() if latest else None), asof
+
+
+def actual_metrics(
+    metrics: list[AmoebaMetricRow], actual_keys: set[str] | None
+) -> list[AmoebaMetricRow]:
+    if actual_keys is None:
+        return [metric for metric in metrics if not metric.formula]
+    return [metric for metric in metrics if metric.metric_key in actual_keys]

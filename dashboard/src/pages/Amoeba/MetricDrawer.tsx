@@ -18,6 +18,7 @@ import cx from "classnames";
 import {
   amoebaApi,
   type AmoebaDim,
+  type AmoebaMetricSource,
   type AmoebaMetricDetail,
   type AmoebaMetricCard,
 } from "../../api/modules/amoeba";
@@ -29,6 +30,7 @@ import {
 import styles from "./index.module.less";
 
 interface Props {
+  source?: AmoebaMetricSource;
   metricKey: string | null;
   dept: number | null;
   dim: AmoebaDim;
@@ -43,6 +45,7 @@ interface Props {
 }
 
 export default function MetricDrawer({
+  source,
   metricKey,
   dept,
   dim,
@@ -70,6 +73,7 @@ export default function MetricDrawer({
     let current = true;
     void amoebaApi
       .leaves({
+        source,
         dept: peerId,
         metric: metricKey,
         dim: localDim,
@@ -87,7 +91,7 @@ export default function MetricDrawer({
     return () => {
       current = false;
     };
-  }, [metricKey, localDim, peerId, asof, rangeStart]);
+  }, [source, metricKey, localDim, peerId, asof, rangeStart]);
 
   useEffect(() => setDrawerDim(dim), [dim, metricKey]);
 
@@ -98,6 +102,7 @@ export default function MetricDrawer({
     setLoading(true);
     void amoebaApi
       .metricDetail(metricKey, {
+        source,
         dept,
         dim: localDim,
         asof,
@@ -117,7 +122,7 @@ export default function MetricDrawer({
     return () => {
       current = false;
     };
-  }, [metricKey, dept, localDim, asof, rangeStart]);
+  }, [source, metricKey, dept, localDim, asof, rangeStart]);
 
   const zh = locale.toLowerCase().startsWith("zh");
   const card = detail?.metric;

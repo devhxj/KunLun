@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { amoebaApi, type AmoebaDim } from "../../../api/modules/amoeba";
+import {
+  amoebaApi,
+  type AmoebaDim,
+  type AmoebaMetricSource,
+} from "../../../api/modules/amoeba";
 import { amoebaDesignApi } from "../../../api/modules/amoebaDesign";
 
 export function readDesignStaticBoard(id: string, signal?: AbortSignal) {
@@ -41,14 +45,6 @@ export {
 export { isDemoCard, withDemoFill } from "../demoFill";
 export { default as PumpjackLoader } from "../PumpjackLoader";
 export { default as SharedBoardView } from "../../../components/StaticBoard/SharedBoardPreview";
-export { default as SharedBoardList } from "../SharedBoards";
-export {
-  QuickRead,
-  ReportMetricGroup,
-  SummarySection,
-  UnitComparison,
-} from "../index";
-export { default as BuiltinBoard } from "../index";
 export { BoardPeriodPicker, useBoardPeriod } from "../BoardPeriod";
 export { default as OrganizationPicker } from "../OrganizationPicker";
 export { default as MetricDrawer } from "../MetricDrawer";
@@ -70,6 +66,7 @@ export interface BoardQuery<T> {
 function useBoardQuery<T>(
   query: () => Promise<T>,
   keepPreviousData = false,
+  enabled = true,
 ): BoardQuery<T> {
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((previous) => previous + 1), []);
@@ -81,6 +78,7 @@ function useBoardQuery<T>(
   }>();
 
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     void (async () => {
       try {
@@ -100,8 +98,9 @@ function useBoardQuery<T>(
     return () => {
       current = false;
     };
-  }, [query, revision]);
+  }, [query, revision, enabled]);
 
+  if (!enabled) return { data: null, loading: false, error: null, reload };
   if (result?.query !== query || result.revision !== revision) {
     return {
       data: keepPreviousData && result?.query === query ? result.data : null,
@@ -123,22 +122,34 @@ export function useBusinessHierarchy() {
 
 export function useEmployeeRanking(dept: number | null, period: string) {
   return useBoardQuery(
-    useCallback(() => amoebaApi.employeeRanking(dept, period), [dept, period]),
+    useCallback(
+      () =>
+        period ? amoebaApi.employeeRanking(dept, period) : Promise.resolve([]),
+      [dept, period],
+    ),
   );
 }
 
 export function useBoardOverview({
+  enabled = true,
+  source,
   dept,
   dim,
   asof,
   rangeStart,
   includeComparison = false,
   includeUnitValues,
-}: BoardScope & { includeComparison?: boolean; includeUnitValues?: boolean }) {
+}: BoardScope & {
+  enabled?: boolean;
+  source?: AmoebaMetricSource;
+  includeComparison?: boolean;
+  includeUnitValues?: boolean;
+}) {
   return useBoardQuery(
     useCallback(
       () =>
         amoebaApi.overview({
+          source,
           dept,
           dim,
           asof,
@@ -146,8 +157,18 @@ export function useBoardOverview({
           includeComparison,
           includeUnitValues,
         }),
-      [dept, dim, asof, rangeStart, includeComparison, includeUnitValues],
+      [
+        source,
+        dept,
+        dim,
+        asof,
+        rangeStart,
+        includeComparison,
+        includeUnitValues,
+      ],
     ),
+    false,
+    enabled,
   );
 }
 

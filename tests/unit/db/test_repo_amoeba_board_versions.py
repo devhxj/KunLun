@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,18 +14,8 @@ from uuid import uuid4
 import pytest
 from tests.support.postgresql import requires_postgresql
 
-from octop.infra.amoeba.board_versions import seed_bundled_boards
 from octop.infra.db import migrate
 from octop.infra.db.pool import DatabasePool, PostgresPool, SqlitePool
-from octop.infra.db.repos import amoeba_board_versions
-from octop.infra.db.repos.amoeba_board_versions import (
-    ActiveBoardVersionArchive,
-    AmoebaBoardVersionRepo,
-    ArchivedBoardVersionPublish,
-    BoardVersionNotFound,
-    BoardVersionRow,
-    UnsupportedBoardSdkVersion,
-)
 from octop.infra.db.repos.amoeba_design import (
     AmoebaDesignRepo,
     DesignConflict,
@@ -82,19 +71,106 @@ def db(pools: tuple[DatabasePool, DatabasePool]) -> DatabasePool:
     return first
 
 
-def _version(
-    repo: AmoebaBoardVersionRepo, user_id: int, name: str = "Draft", sdk_version: int = 1
-) -> BoardVersionRow:
-    source = 'export default function Board() { return "看板"; }'
-    return repo.create(
-        name=name,
-        note="Initial",
-        source=source,
-        source_sha256=hashlib.sha256(source.encode()).hexdigest(),
-        sdk_version=sdk_version,
-        created_by=user_id,
-        actor="editor",
-    )
+def _insert_legacy_version(
+    db: DatabasePool, version_id: str, source: str, user_id: int | None = None
+) -> str:
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO amoeba_board_versions "
+            "(board_version_id, name, source, source_sha256, sdk_version, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, 1, ?, 1)",
+            (version_id, source, source, hashlib.sha256(source.encode()).hexdigest(), user_id),
+        )
+    return version_id
+
+
+def _legacy_versions(db: DatabasePool) -> set[str]:
+    with db.connect() as conn:
+        return {
+            row[0]
+            for row in conn.execute("SELECT board_version_id FROM amoeba_board_versions").fetchall()
+        }
+
+
+def _set_legacy_active(db: DatabasePool, version_id: str) -> None:
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('amoeba.board_version', ?)", (version_id,)
+        )
+
+
+def _legacy_active(db: DatabasePool) -> str | None:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'amoeba.board_version'"
+        ).fetchone()
+    return row[0] if row else None
+
+
+@pytest.mark.parametrize("remove_active", [False, True])
+def test_upgrade_removes_only_bundled_v1_and_v2_versions(
+    pools: tuple[DatabasePool, DatabasePool], monkeypatch: pytest.MonkeyPatch, remove_active: bool
+) -> None:
+    first, second = pools
+    previous = [(v, p) for v, p in migrate._discover(first.dialect) if v < 42]
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "_discover", lambda dialect: previous)
+        migrate.run_migrations(first)
+
+    user = UserRepo(first).create(username="owner", role="admin")
+    ids = {}
+    for family in ("v1", "v2", "v3"):
+        content = f"{family} original"
+        version_id = f"{family}-{hashlib.sha256(content.encode()).hexdigest()[:24]}"
+        ids[family] = _insert_legacy_version(first, version_id, content)
+
+    user_source = "user preserved"
+    user_board = f"v2-{hashlib.sha256(user_source.encode()).hexdigest()[:24]}"
+    _insert_legacy_version(first, user_board, user_source, user)
+    _insert_legacy_version(first, "v2-unrelated-custom", "custom without owner")
+    _set_legacy_active(first, ids["v2"] if remove_active else ids["v3"])
+
+    def published_snapshot(db: DatabasePool) -> dict[str, str]:
+        with db.connect() as conn:
+            return {
+                row["version_id"]: row["config"]
+                for row in conn.execute(
+                    "SELECT v.version_id, v.config FROM amoeba_design_publications p "
+                    "JOIN amoeba_design_versions v ON p.version_id = v.version_id"
+                ).fetchall()
+            }
+
+    v3_baseline = published_snapshot(first)
+
+    for db in (first, second):
+        migrate.run_migrations(db)
+        assert _legacy_versions(db) == {ids["v3"], user_board, "v2-unrelated-custom"}
+        assert _legacy_active(db) == (None if remove_active else ids["v3"])
+        assert published_snapshot(db) == v3_baseline
+
+
+def test_upgrade_from_schema_42_keeps_old_drafts(
+    pools: tuple[DatabasePool, DatabasePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = pools
+    previous = [(v, p) for v, p in migrate._discover(first.dialect) if v <= 42]
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "_discover", lambda dialect: previous)
+        migrate.run_migrations(first)
+    user = UserRepo(first).create(username="old-editor", role="admin")
+    config = {"title": "Old saved draft", "accent": "#123456", "density": "compact"}
+    with first.transaction() as conn:
+        conn.execute(
+            "INSERT INTO amoeba_design_versions "
+            "(version_id, object_id, base_version_id, name, config, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("old-frame", "frame", "v3-frame", "Old draft", json.dumps(config), user, 1),
+        )
+    migrate.run_migrations(first)
+    migrate.run_migrations(second)
+    upgraded = AmoebaDesignRepo(second).get_version("frame", "old-frame")
+    assert upgraded is not None and upgraded.config == config and upgraded.revision == 0
+    assert upgraded.base_generation is None
 
 
 def test_upgrade_from_034_and_repeat_startup(
@@ -112,15 +188,15 @@ def test_upgrade_from_034_and_repeat_startup(
     user_id = UserRepo(first).create(username="editor", role="admin")
 
     migrate.run_migrations(first)
-    stored = _version(AmoebaBoardVersionRepo(first), user_id)
+    stored = _insert_legacy_version(first, "legacy-board", "Custom board", user_id)
     migrate.run_migrations(second)
     with second.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 41
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 44
         assert (
             conn.execute("SELECT COUNT(*) FROM departments WHERE is_jiaguan IS NULL").fetchone()[0]
             == 0
         )
-    assert AmoebaBoardVersionRepo(second).get(stored.id) == stored
+    assert _legacy_versions(second) == {stored}
 
 
 @pytest.mark.parametrize("upstream_version", [26, 27])
@@ -181,284 +257,7 @@ def test_upgrade_from_upstream_watermark_with_colliding_department_migrations(
         )
     assert {"id_path", "is_jiaguan"} <= migrate._table_columns(second, "departments")
     assert migrate._table_exists(second, "department_profiles")
-    assert migrate._current_version(second) == 41
-
-
-def test_snapshot_metadata_and_submitter_deletion(db: DatabasePool) -> None:
-    user_id = UserRepo(db).create(username="editor", role="admin")
-    repo = AmoebaBoardVersionRepo(db)
-    assert repo.list_with_active() == ([], None)
-    first = _version(repo, user_id)
-    second = _version(repo, user_id, "Next")
-
-    assert first.id != second.id
-    assert repo.get(first.id) == first
-    assert repo.get("missing") is None
-    assert repo.get_active() is None
-    edited = repo.update_meta(first.id, actor="editor", name="Renamed", note="", archived=True)
-    assert (edited.name, edited.note, edited.archived) == ("Renamed", "", True)
-    assert (edited.source, edited.source_sha256, edited.sdk_version, edited.created_at) == (
-        first.source,
-        first.source_sha256,
-        first.sdk_version,
-        first.created_at,
-    )
-    rows = repo.list_all()
-    assert [(row.id, row.name, row.archived) for row in rows] == [
-        (second.id, "Next", False),
-        (first.id, "Renamed", True),
-    ]
-    assert all(not hasattr(row, "source") for row in rows)
-    UserRepo(db).delete(user_id)
-    assert [row.created_by for row in repo.list_all()] == [None, None]
-
-
-@pytest.mark.parametrize(("family", "other_family"), [("v2", "v3"), ("v3", "v2")])
-@pytest.mark.parametrize("published", ["legacy", "current", "other", "user", "builtin"])
-def test_sync_removes_only_retired_presets_of_the_same_family(
-    db: DatabasePool, published: str, family: str, other_family: str
-) -> None:
-    repo = AmoebaBoardVersionRepo(db)
-    user_id = UserRepo(db).create(username="editor", role="admin")
-    draft = _version(repo, user_id, name="V2 custom")
-    UserRepo(db).delete(user_id)
-    digests = [hashlib.sha256(text.encode()).hexdigest() for text in ("first", "second", "latest")]
-    ids = [f"{family}-{digest[:24]}" for digest in digests]
-    repo.sync_bundled(
-        family=other_family, name="Other", source="latest", source_sha256=digests[-1], sdk_version=1
-    )
-    other_id = f"{other_family}-{digests[-1][:24]}"
-    with db.transaction() as conn:
-        for key, digest, source in zip(ids, digests, ("first", "second", "latest"), strict=True):
-            conn.execute(
-                "INSERT INTO amoeba_board_versions (board_version_id,name,source_sha256,source,"
-                "sdk_version,created_at) VALUES (?, 'V2', ?, ?, 1, 123)",
-                (key, digest, source),
-            )
-    previous = {
-        "legacy": ids[0],
-        "current": ids[2],
-        "other": other_id,
-        "user": draft.id,
-        "builtin": None,
-    }[published]
-    repo.set_active(previous, actor="editor", supported_sdk_version=1)
-    repo.update_meta(
-        ids[2], actor="editor", name="My V2", note="keep", archived=published != "current"
-    )
-    for _ in range(2):
-        repo.sync_bundled(
-            family=family, name="Preset", source="latest", source_sha256=digests[-1], sdk_version=1
-        )
-    versions, active = repo.list_with_active()
-    assert {v.id for v in versions} == {draft.id, other_id, ids[2]}
-    assert active == (ids[2] if published == "legacy" else previous)
-    kept = repo.get(ids[2])
-    assert kept is not None
-    assert (kept.name, kept.note, kept.source, kept.archived) == (
-        "My V2",
-        "keep",
-        "latest",
-        published in {"builtin", "user", "other"},
-    )
-    assert all(repo.get(key) is None for key in ids[:2])
-    if published == "legacy":
-        transfer = [entry for entry in AuditRepo(db).query() if entry.actor == "system"]
-        assert len(transfer) == 1
-        assert json.loads(transfer[0].payload or "{}")["previous_active_id"] == previous
-
-
-def test_updated_preset_keeps_its_name_note_and_default(db: DatabasePool) -> None:
-    repo = AmoebaBoardVersionRepo(db)
-    first, second = [hashlib.sha256(s.encode()).hexdigest() for s in ("old", "new")]
-    repo.sync_bundled(family="v2", name="V2", source="old", source_sha256=first, sdk_version=1)
-    old_id = f"v2-{first[:24]}"
-    repo.update_meta(old_id, actor="editor", name="四级经营看板V2", note="保留说明")
-    repo.set_active(old_id, actor="editor", supported_sdk_version=1)
-    repo.sync_bundled(family="v2", name="V2", source="new", source_sha256=second, sdk_version=1)
-    current = repo.get_active()
-    assert current is not None
-    assert (current.name, current.note, current.source) == ("四级经营看板V2", "保留说明", "new")
-    assert [row.id for row in repo.list_all()] == [current.id]
-
-
-@pytest.mark.parametrize(
-    ("prior_bundle", "published"),
-    [(False, "none"), (False, "custom"), (True, "legacy"), (True, "custom")],
-)
-def test_bundled_seed_preserves_legacy_v3_and_publication(
-    db: DatabasePool, prior_bundle: bool, published: str
-) -> None:
-    repo = AmoebaBoardVersionRepo(db)
-    saved_ids = []
-    if prior_bundle:
-        with db.transaction() as conn:
-            for source, archived in (("Legacy V3 source", 0), ("Archived V3 source", 1)):
-                digest = hashlib.sha256(source.encode()).hexdigest()
-                version_id = f"v3-{digest[:24]}"
-                conn.execute(
-                    "INSERT INTO amoeba_board_versions "
-                    "(board_version_id, name, source_sha256, source, sdk_version, "
-                    "created_at, archived) VALUES (?, ?, ?, ?, 1, 123, ?)",
-                    (version_id, source, digest, source, archived),
-                )
-                saved_ids.append(version_id)
-    active_id = None
-    if published == "custom":
-        user = UserRepo(db).create(username="editor", role="admin")
-        active_id = _version(repo, user, name="Custom legacy design").id
-        saved_ids.append(active_id)
-    elif published == "legacy":
-        active_id = saved_ids[0]
-    repo.set_active(active_id, actor="editor", supported_sdk_version=1)
-    before = {version_id: repo.get(version_id) for version_id in saved_ids}
-    audit_before = AuditRepo(db).query()
-
-    seed_bundled_boards(repo)
-    first_startup = repo.list_with_active()
-    seed_bundled_boards(repo)
-
-    assert repo.list_with_active() == first_startup
-    versions, active = first_startup
-    assert active == active_id
-    assert {version_id: repo.get(version_id) for version_id in saved_ids} == before
-    assert AuditRepo(db).query() == audit_before
-    assert sum(version.id.startswith("v2-") for version in versions) == 1
-    assert sum(version.id.startswith("v3-") for version in versions) == (2 if prior_bundle else 1)
-
-
-def test_duplicate_public_id_preserves_original_snapshot(
-    db: DatabasePool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    user_id = UserRepo(db).create(username="editor", role="admin")
-    repo = AmoebaBoardVersionRepo(db)
-    original = _version(repo, user_id)
-    monkeypatch.setattr(amoeba_board_versions, "new_ulid", lambda: original.id)
-    error: type[Exception] = sqlite3.IntegrityError
-    if db.dialect == "postgresql":
-        from psycopg.errors import UniqueViolation
-
-        error = UniqueViolation
-    with pytest.raises(error, match="board_version_id"):
-        _version(repo, user_id, "Duplicate")
-    assert repo.get(original.id) == original
-    assert [row.id for row in repo.list_all()] == [original.id]
-    assert len(AuditRepo(db).query(action="amoeba.board_version.create")) == 1
-
-
-def test_publish_rollback_and_archive_audit(db: DatabasePool) -> None:
-    user_id = UserRepo(db).create(username="editor", role="admin")
-    repo = AmoebaBoardVersionRepo(db)
-    draft = _version(repo, user_id)
-    unsupported = _version(repo, user_id, sdk_version=2)
-
-    with pytest.raises(BoardVersionNotFound):
-        repo.set_active("missing", actor="editor", supported_sdk_version=1)
-    with pytest.raises(UnsupportedBoardSdkVersion):
-        repo.set_active(unsupported.id, actor="editor", supported_sdk_version=1)
-    assert repo.set_active(draft.id, actor="publisher", supported_sdk_version=1) == draft
-    assert repo.get_active() == draft
-    versions, active_id = repo.list_with_active()
-    assert [version.id for version in versions] == [unsupported.id, draft.id]
-    assert active_id == draft.id
-    with pytest.raises(ActiveBoardVersionArchive):
-        repo.update_meta(draft.id, actor="editor", archived=True)
-    assert repo.set_active(None, actor="publisher", supported_sdk_version=1) is None
-    assert repo.get_active_id() is None
-    repo.update_meta(draft.id, actor="editor", archived=True)
-    with pytest.raises(ArchivedBoardVersionPublish):
-        repo.set_active(draft.id, actor="publisher", supported_sdk_version=1)
-    assert repo.update_meta(draft.id, actor="editor", archived=False).archived is False
-
-    rows = [row for row in AuditRepo(db).query() if row.target == draft.id]
-    assert {row.action: (row.actor, json.loads(row.payload or "{}")) for row in rows} == {
-        f"amoeba.board_version.{action}": (
-            actor,
-            {
-                "version_id": draft.id,
-                "source_sha256": draft.source_sha256,
-                "previous_active_id": previous,
-                "active_id": active,
-            },
-        )
-        for action, actor, previous, active in [
-            ("create", "editor", None, None),
-            ("publish", "publisher", None, draft.id),
-            ("rollback", "publisher", draft.id, None),
-            ("archive", "editor", None, None),
-            ("unarchive", "editor", None, None),
-        ]
-    }
-
-
-@pytest.mark.parametrize("has_active", [False, True], ids=["first_publish", "replace_active"])
-def test_publish_and_archive_serialize_across_connections(
-    db: DatabasePool, pools: tuple[DatabasePool, DatabasePool], has_active: bool
-) -> None:
-    _, second = pools
-    user_id = UserRepo(db).create(username="editor", role="admin")
-    publishing = AmoebaBoardVersionRepo(db)
-    archiving = AmoebaBoardVersionRepo(second)
-    original = _version(publishing, user_id, "Original") if has_active else None
-    if original is not None:
-        publishing.set_active(original.id, actor="editor", supported_sdk_version=1)
-    draft = _version(publishing, user_id)
-    start = Barrier(2, timeout=10)
-
-    def publish() -> bool:
-        start.wait()
-        try:
-            publishing.set_active(draft.id, actor="publisher", supported_sdk_version=1)
-        except ArchivedBoardVersionPublish:
-            return False
-        return True
-
-    def archive() -> bool:
-        start.wait()
-        try:
-            archiving.update_meta(draft.id, actor="editor", archived=True)
-        except ActiveBoardVersionArchive:
-            return False
-        return True
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        published, archived = executor.submit(publish), executor.submit(archive)
-        assert published.result() != archived.result()
-    assert publishing.get_active() == (draft if published.result() else original)
-    persisted = publishing.get(draft.id)
-    assert persisted is not None
-    assert persisted.archived is archived.result()
-
-
-@pytest.mark.parametrize("action", ["create", "publish", "rollback", "archive", "update"])
-def test_audit_failure_rolls_back_mutation(
-    db: DatabasePool, monkeypatch: pytest.MonkeyPatch, action: str
-) -> None:
-    user_id = UserRepo(db).create(username="editor", role="admin")
-    repo = AmoebaBoardVersionRepo(db)
-    draft = _version(repo, user_id)
-    if action == "rollback":
-        repo.set_active(draft.id, actor="editor", supported_sdk_version=1)
-    previous_active = repo.get_active_id()
-    previous_audit = AuditRepo(db).query()
-
-    def fail(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("audit unavailable")
-
-    monkeypatch.setattr(AuditRepo, "write_in_transaction", staticmethod(fail))
-    operations = {
-        "create": lambda: _version(repo, user_id, "New"),
-        "publish": lambda: repo.set_active(draft.id, actor="editor", supported_sdk_version=1),
-        "rollback": lambda: repo.set_active(None, actor="editor", supported_sdk_version=1),
-        "archive": lambda: repo.update_meta(draft.id, actor="editor", archived=True),
-        "update": lambda: repo.update_meta(draft.id, actor="editor", name="Changed"),
-    }
-    with pytest.raises(RuntimeError, match="audit unavailable"):
-        operations[action]()
-    assert [row.id for row in repo.list_all()] == [draft.id]
-    assert repo.get(draft.id) == draft
-    assert repo.get_active_id() == previous_active
-    assert {row.id for row in AuditRepo(db).query()} == {row.id for row in previous_audit}
+    assert migrate._current_version(second) == 44
 
 
 def _design_draft(
@@ -492,9 +291,8 @@ def test_v3_upgrade_seeds_once_and_preserves_management_and_legacy(
         patch.setattr(migrate, "_discover", lambda dialect: previous)
         migrate.run_migrations(first)
     user = UserRepo(first).create(username="editor", role="admin")
-    old = AmoebaBoardVersionRepo(first)
-    legacy = _version(old, user)
-    old.set_active(legacy.id, actor="editor", supported_sdk_version=1)
+    legacy = _insert_legacy_version(first, "custom-board", "Custom board", user)
+    _set_legacy_active(first, legacy)
 
     migrate.run_migrations(first)
     repo = AmoebaDesignRepo(first)
@@ -553,7 +351,8 @@ def test_v3_upgrade_seeds_once_and_preserves_management_and_legacy(
     assert [version.id for version in again.list_versions("finance")] == [finance.id, "v3-finance"]
     assert again.list_grants("finance") == [DesignGrant(None, user)]
     assert again.hidden_static_ids() == {"static-a"}
-    assert AmoebaBoardVersionRepo(second).get_active() == legacy
+    assert _legacy_versions(second) == {legacy}
+    assert _legacy_active(second) == legacy
 
 
 def test_v3_rollback_preserves_other_targets_and_audits_changes(db: DatabasePool) -> None:
@@ -573,7 +372,12 @@ def test_v3_rollback_preserves_other_targets_and_audits_changes(db: DatabasePool
     energy = repo.update_tab("energy", actor="manager", enabled=False)
     grants = repo.replace_grants("finance", actor="manager", role_ids=["user"], user_ids=[user])
     reverted = repo.publish(
-        "frame", "v3-frame", actor="editor", expected_version_id=frame.id, rollback=True
+        "frame",
+        "v3-frame",
+        actor="editor",
+        expected_version_id=frame.id,
+        rollback=True,
+        expected_generation=1,
     )
 
     assert reverted.config["title"] == "湖北销售三级看板"
@@ -623,14 +427,8 @@ def test_v3_custom_tab_and_order_are_atomic(db: DatabasePool) -> None:
     repo = AmoebaDesignRepo(db)
     custom = repo.create_tab("retail", name="零售", actor="manager")
     assert (custom.position, custom.enabled, custom.name) == (6, False, "零售")
-    assert custom.published_version_id is not None
-    version = repo.get_version("retail", custom.published_version_id)
-    assert version is not None and version.config == {
-        "template": "custom",
-        "heading": "",
-        "metrics": [],
-        "blocks": [],
-    }
+    assert custom.published_version_id is None
+    assert repo.list_versions("retail") == []
     before = repo.list_objects()
     with pytest.raises(DesignConflict):
         repo.reorder_tabs(
@@ -707,7 +505,7 @@ def test_v3_replay_041_preserves_new_grants_and_scope(
         DesignGrant(None, None, department.department_id),
     ]
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 41
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 44
 
 
 def test_v3_department_grants_match_direct_memberships_and_separate_view_from_edit(
@@ -816,6 +614,313 @@ def test_v3_private_history_and_draft_check_current_account_permissions(db: Data
     users.set_disabled(user, True)
     with pytest.raises(DesignForbidden):
         repo.list_history("frame", grant_user_id=user, authorize=authorize)
+
+
+def test_v3_edit_receipts_are_atomic_owned_and_replay_original_snapshot(
+    db: DatabasePool, pools: tuple[DatabasePool, DatabasePool]
+) -> None:
+    users = UserRepo(db)
+    user = users.create(username="editor", role="admin")
+    first, second = (AmoebaDesignRepo(pool) for pool in pools)
+    draft = _design_draft(first, "frame", user)
+
+    def authorize(role: str, _permissions: list[str], _grant: bool) -> bool:
+        return role == "admin"
+
+    def edit(repo: AmoebaDesignRepo, op: str, revision: int, title: str) -> DesignVersion:
+        return repo.apply_edits(
+            "frame",
+            draft.id,
+            config={**draft.config, "title": title},
+            expected_revision=revision,
+            operation_id=op,
+            request_hash=title,
+            actor="editor",
+            user_id=user,
+            authorize=authorize,
+        )
+
+    start = Barrier(2)
+
+    def race(repo: AmoebaDesignRepo, title: str) -> DesignVersion | None:
+        start.wait(timeout=10)
+        try:
+            return edit(repo, title, 0, title)
+        except DesignConflict as exc:
+            assert exc.details["current_revision"] == 1
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        attempts = [
+            executor.submit(race, repo, title) for repo, title in ((first, "A"), (second, "B"))
+        ]
+        (winner,) = [result for future in attempts if (result := future.result()) is not None]
+    assert winner.revision == 1
+    title = winner.config["title"]
+    assert edit(second, "no-op", 1, title).revision == 1
+    assert edit(second, "next", 1, "Next").revision == 2
+    assert edit(first, title, 0, title) == winner
+    with pytest.raises(DesignConflict, match=draft.id):
+        edit(first, title, 0, "Changed input")
+    assert len(AuditRepo(db).query(action="amoeba.design.apply_edits")) == 2
+    users.set_disabled(user, True)
+    with pytest.raises(DesignForbidden):
+        edit(first, title, 0, title)
+
+
+def test_v3_publication_generation_protects_original_baseline_after_rollback(
+    db: DatabasePool,
+) -> None:
+    user = UserRepo(db).create(username="editor", role="admin")
+    repo = AmoebaDesignRepo(db)
+    old = _design_draft(repo, "frame", user)
+    current = _design_draft(repo, "frame", user)
+
+    def authorize(role: str, _permissions: list[str], _grant: bool) -> bool:
+        return role == "admin"
+
+    kwargs = {"actor": "editor", "grant_user_id": user, "authorize": authorize}
+    published = repo.publish(
+        "frame",
+        current.id,
+        expected_version_id="v3-frame",
+        expected_generation=0,
+        expected_revision=0,
+        operation_id="publish",
+        request_hash="publish",
+        **kwargs,
+    )
+    rollback = repo.publish(
+        "frame",
+        "v3-frame",
+        expected_version_id=current.id,
+        expected_generation=1,
+        rollback=True,
+        operation_id="rollback",
+        request_hash="rollback",
+        **kwargs,
+    )
+    assert rollback.id == "v3-frame"
+    assert repo.get_object("frame").publication_generation == 2
+    assert (
+        repo.publish(
+            "frame",
+            current.id,
+            expected_version_id="v3-frame",
+            expected_generation=0,
+            expected_revision=0,
+            operation_id="publish",
+            request_hash="publish",
+            **kwargs,
+        )
+        == published
+    )
+    with pytest.raises(DesignConflict):
+        repo.publish(
+            "frame",
+            old.id,
+            expected_version_id="v3-frame",
+            expected_generation=2,
+            expected_revision=0,
+            **kwargs,
+        )
+    historical = repo.save_draft(
+        "frame",
+        name="From history",
+        base_version_id=current.id,
+        config=current.config,
+        created_by=user,
+        expected_generation=2,
+        **kwargs,
+    )
+    assert historical.base_version_id == current.id
+    assert historical.base_active_id == "v3-frame" and historical.base_generation == 2
+
+
+def test_v3_delayed_edit_after_publication_does_not_change_frozen_version(
+    db: DatabasePool, pools: tuple[DatabasePool, DatabasePool]
+) -> None:
+    user = UserRepo(db).create(username="editor", role="admin")
+    editor, publisher = (AmoebaDesignRepo(pool) for pool in pools)
+    draft = _design_draft(editor, "frame", user)
+
+    def authorize(role: str, _permissions: list[str], _grant: bool) -> bool:
+        return role == "admin"
+
+    first = editor.apply_edits(
+        "frame",
+        draft.id,
+        config={**draft.config, "title": "Reviewed"},
+        expected_revision=0,
+        operation_id="reviewed",
+        request_hash="same",
+        actor="editor",
+        user_id=user,
+        authorize=authorize,
+    )
+    published = publisher.publish(
+        "frame",
+        draft.id,
+        actor="editor",
+        expected_version_id="v3-frame",
+        expected_revision=1,
+        expected_generation=0,
+        grant_user_id=user,
+        authorize=authorize,
+    )
+    with pytest.raises(DesignConflict):
+        editor.apply_edits(
+            "frame",
+            draft.id,
+            config={**draft.config, "title": "Arrived late"},
+            expected_revision=1,
+            operation_id="delayed",
+            request_hash="new",
+            actor="editor",
+            user_id=user,
+            authorize=authorize,
+        )
+    assert editor.get_version("frame", draft.id) == published
+    assert (
+        editor.apply_edits(
+            "frame",
+            draft.id,
+            config=first.config,
+            expected_revision=0,
+            operation_id="reviewed",
+            request_hash="same",
+            actor="editor",
+            user_id=user,
+            authorize=authorize,
+        )
+        == first
+    )
+
+
+def test_v3_undo_replays_and_restores_only_the_latest_effective_change(
+    db: DatabasePool, pools: tuple[DatabasePool, DatabasePool]
+) -> None:
+    users = UserRepo(db)
+    user = users.create(username="undo-editor", role="admin")
+    first, second = (AmoebaDesignRepo(pool) for pool in pools)
+    draft = _design_draft(first, "frame", user)
+
+    def authorize(role: str, _permissions: list[str], _grant: bool) -> bool:
+        return role == "admin"
+
+    auth = {"actor": "undo-editor", "user_id": user, "authorize": authorize}
+
+    def edit(operation_id: str, revision: int, title: str) -> DesignVersion:
+        return first.apply_edits(
+            "frame",
+            draft.id,
+            config={**draft.config, "title": title},
+            expected_revision=revision,
+            operation_id=operation_id,
+            request_hash=title,
+            **auth,
+        )
+
+    def undo(operation_id: str, revision: int, target: str) -> DesignVersion:
+        return second.undo_edit(
+            "frame",
+            draft.id,
+            expected_revision=revision,
+            operation_id=operation_id,
+            edit_operation_id=target,
+            request_hash=target,
+            **auth,
+        )
+
+    initial_edit = edit("first", 0, "First")
+    edit("second", 1, "Second")
+    edit("no-change", 2, "Second")
+    with pytest.raises(DesignConflict) as superseded:
+        undo("undo-stale", 2, "first")
+    assert superseded.value.details == {"reason": "edit_superseded", "current_revision": 2}
+    with pytest.raises(DesignConflict) as unchanged:
+        undo("undo-noop", 2, "no-change")
+    assert unchanged.value.details["reason"] == "edit_not_undoable"
+    undone = undo("undo", 2, "second")
+    assert undone.config == initial_edit.config and undone.revision == 3
+    assert undo("undo", 2, "second") == undone
+    with pytest.raises(DesignConflict) as reused:
+        undo("undo", 2, "first")
+    assert reused.value.details["reason"] == "operation_id_reused"
+    assert len(AuditRepo(db).query(action="amoeba.design.undo_edit")) == 1
+    users.set_disabled(user, True)
+    with pytest.raises(DesignForbidden):
+        undo("undo", 2, "second")
+
+
+def test_v3_concurrent_publish_and_undo_cannot_both_commit(
+    db: DatabasePool, pools: tuple[DatabasePool, DatabasePool]
+) -> None:
+    user = UserRepo(db).create(username="publish-editor", role="admin")
+    editor, publisher = (AmoebaDesignRepo(pool) for pool in pools)
+    draft = _design_draft(editor, "frame", user)
+
+    def authorize(role: str, _permissions: list[str], _grant: bool) -> bool:
+        return role == "admin"
+
+    edited = editor.apply_edits(
+        "frame",
+        draft.id,
+        config={**draft.config, "title": "Reviewed"},
+        expected_revision=0,
+        operation_id="edit",
+        request_hash="edit",
+        actor="publish-editor",
+        user_id=user,
+        authorize=authorize,
+    )
+    start = Barrier(2)
+
+    def undo() -> DesignVersion | None:
+        start.wait(timeout=10)
+        try:
+            return editor.undo_edit(
+                "frame",
+                draft.id,
+                expected_revision=1,
+                operation_id="undo",
+                edit_operation_id="edit",
+                request_hash="undo",
+                actor="publish-editor",
+                user_id=user,
+                authorize=authorize,
+            )
+        except DesignConflict:
+            return None
+
+    def publish() -> DesignVersion | None:
+        start.wait(timeout=10)
+        try:
+            return publisher.publish(
+                "frame",
+                draft.id,
+                actor="publish-editor",
+                expected_version_id="v3-frame",
+                expected_revision=1,
+                expected_generation=0,
+                operation_id="publish",
+                request_hash="publish",
+                grant_user_id=user,
+                authorize=authorize,
+            )
+        except DesignConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        undo_future, publish_future = executor.submit(undo), executor.submit(publish)
+        undone, published = undo_future.result(), publish_future.result()
+    assert (undone is None) != (published is None)
+    current = editor.get_version("frame", draft.id)
+    assert current is not None
+    if published is not None:
+        assert current == published and current.config == edited.config and current.published
+    else:
+        assert current == undone and current.config == draft.config and current.revision == 2
 
 
 def test_v3_compare_and_swap_rejects_concurrent_stale_publish(

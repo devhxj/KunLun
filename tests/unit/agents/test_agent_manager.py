@@ -38,6 +38,87 @@ async def _collect_async(iterator: AsyncIterator[Any]) -> list[Any]:
     return [item async for item in iterator]
 
 
+@pytest.mark.parametrize(
+    ("operation", "source", "expected_error"),
+    [
+        ("stream", "cli/octop-cli", ErrorCode.FORBIDDEN),
+        ("stream", "cron", ErrorCode.FORBIDDEN),
+        ("stream", "feishu/channel", ErrorCode.FORBIDDEN),
+        ("stream", "team", ErrorCode.FORBIDDEN),
+        ("call", "mcp", ErrorCode.FORBIDDEN),
+        ("resume", None, ErrorCode.AMOEBA_DESIGN_CONFLICT),
+        ("stream", "dashboard/octop-dashboard", ErrorCode.AMOEBA_DESIGN_CONFLICT),
+        ("stream", "dashboard/octop-dashboard", None),
+    ],
+    ids=["cli", "cron", "im", "peer", "mcp", "unbound-resume", "unbound-board", "bound-board"],
+)
+async def test_design_expert_dispatch_requires_bound_dashboard_conversation(
+    manager: AgentManager,
+    operation: str,
+    source: str | None,
+    expected_error: ErrorCode | None,
+) -> None:
+    from octop.infra.amoeba.design import AmoebaDesign
+    from octop.infra.db.services import SharedServices
+    from octop.infra.users.identity import User
+
+    user_id = manager._repos.user_repo.create(username="designer", role="admin")
+    agent_id = f"amdesign-{user_id}-tabs"
+    manager._repos.agent_repo.create(
+        agent_id=agent_id,
+        user_id=user_id,
+        name="Designer",
+        template_name="amoeba-tab-designer",
+    )
+    manager._repos.thread_repo.insert(
+        thread_id="design-thread",
+        agent_id=agent_id,
+        user_id=user_id,
+        channel_type="dashboard",
+        session_key="design-session",
+    )
+    if expected_error != ErrorCode.AMOEBA_DESIGN_CONFLICT:
+        user = User(user_id, "designer", "admin", None)
+        design = AmoebaDesign(SharedServices(manager.paths, OctopConfig(), manager._repos))
+        draft = await design.save_draft(
+            "finance",
+            user,
+            name="Design draft",
+            base_version_id="v3-finance",
+            config={"template": "finance", "heading": "Finance", "metrics": [], "blocks": []},
+        )
+        design.bind_expert_thread(draft.id, "design-thread", user)
+
+    reached_harness = []
+
+    async def harness_stream(*args: Any) -> AsyncIterator[str]:
+        reached_harness.append(args)
+        yield "response"
+
+    harness_call = AsyncMock()
+    manager._harness_manager = SimpleNamespace(
+        stream=harness_stream, call=harness_call, resume_hitl=harness_stream
+    )
+
+    async def dispatch() -> Any:
+        request = {"thread_id": "design-thread", "source": source, "user": str(user_id)}
+        if operation == "resume":
+            return await _collect_async(manager.resume_hitl(agent_id, "design-thread", []))
+        if operation == "call":
+            return await manager.call(agent_id, request)
+        return await _collect_async(manager.stream(agent_id, request))
+
+    if expected_error is None:
+        assert await dispatch() == ["response"]
+        assert len(reached_harness) == 1
+    else:
+        with pytest.raises(OctopError) as exc:
+            await dispatch()
+        assert exc.value.code == expected_error
+        assert reached_harness == []
+        harness_call.assert_not_awaited()
+
+
 def _expected_default_backend(manager: AgentManager, agent_id: str) -> dict[str, Any]:
     from octop.infra.agents.workspace.execute_env import inject_agent_execute_env
 
@@ -194,38 +275,6 @@ def test_inject_gateway_tools_skips_empty_host_configs() -> None:
         mcp_server_configs={},
     )
     agent.inject_mcp_tools.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_post_start_syncs_board_sdk_for_dedicated_maintainer(
-    manager: AgentManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dataclasses import replace
-
-    from tests.support.fakes import FakeHarnessAgent
-
-    from octop.infra.agents.experts.amoeba_maintainer import (
-        AMOEBA_BOARD_MAINTAINER_TEMPLATE,
-        amoeba_board_maintainer_id,
-    )
-
-    monkeypatch.setattr(manager, "_connector_uid_for", lambda _: None)
-    cfg = SimpleNamespace(mcp_server_configs={})
-    for name, agent_id in (("maintainer", amoeba_board_maintainer_id(1)), ("copy", "copy")):
-        ws_path = tmp_path / name
-        ws_path.mkdir()
-        workspace = FakeHarnessAgent(workspace_dir=ws_path, virtual_mode=False).workspace
-        agent = SimpleNamespace(config=cfg, workspace=workspace, is_bootstrapped=lambda: True)
-        row = replace(_row(agent_id=agent_id), template_name=AMOEBA_BOARD_MAINTAINER_TEMPLATE)
-
-        await manager._post_start_agent(row, agent, cfg)
-
-        assert (ws_path / "_builtin_skills/skill-manager/SKILL.md").is_file()
-        sdk_path = ws_path / "_builtin_skills/amoeba-board-sdk/amoeba-board-template.tsx"
-        if name == "maintainer":
-            assert "export default function Board" in sdk_path.read_text(encoding="utf-8")
-        else:
-            assert not sdk_path.exists()
 
 
 def test_default_mcp_servers_empty_for_team_host(manager: AgentManager) -> None:

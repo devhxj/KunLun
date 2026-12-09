@@ -13,11 +13,22 @@
 .workspace {
   flex: 1;
 }
-.canvas {
+.workspace:has([data-frame-preview="true"]) {
+  > .editor,
+  > .divider {
+    display: none;
+  }
+}
+.workspace > .canvas {
   position: relative;
   flex: 1;
   min-width: 0;
   height: 100%;
+  padding: 0;
+  background: #f4f5f7;
+}
+:global([data-theme="dark"]) .workspace > .canvas {
+  background: var(--board-paper);
 }
 .divider {
   position: relative;
@@ -53,7 +64,8 @@
   background: var(--board-card);
   box-shadow: 0 4px 16px rgba(48, 36, 26, 0.16);
 }
-.canvas:has(.actions) :global(.board-content:not(.shared-content)) {
+.canvas:has(.actions)
+  :global(.board-content:not(.shared-content, [aria-busy="true"])) {
   padding-bottom: 72px;
 }
 .actions button {
@@ -77,9 +89,6 @@
     width: 100%;
     border-inline-start: 0;
     border-block-start: 1px solid var(--fn-border-secondary);
-  }
-  .canvas {
-    padding: 6px 2px 0;
   }
   .actions {
     inset-inline-end: max(8px, env(safe-area-inset-right));

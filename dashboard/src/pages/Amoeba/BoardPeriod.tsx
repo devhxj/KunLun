@@ -1,13 +1,14 @@
 import {
   createContext,
   useContext,
+  useId,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { DatePicker, Segmented, Spin } from "antd";
 import dayjs from "dayjs";
-import { CalendarDays } from "lucide-react";
+import { CalendarDays, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AmoebaDim } from "../../api/modules/amoeba";
 import { useResolvedServerTimezone } from "../../hooks/useServerTimezone";
@@ -133,6 +134,7 @@ export function BoardPeriodPicker() {
   const { t, i18n } = useTranslation();
   const { dim, start, asof, yesterday, select, setDim } = useBoardPeriod();
   const [editing, setEditing] = useState(false);
+  const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const today = dayjs(yesterday).add(1, "day");
   const label = formatBoardPeriod(
@@ -146,7 +148,25 @@ export function BoardPeriodPicker() {
     size: "small" as const,
     allowClear: false,
     className: styles.periodEditor,
+    popupAlign: { overflow: { adjustY: true, shiftX: true } },
     onOpenChange: setEditing,
+    panelRender: (calendar: ReactNode) => (
+      <div id={panelId} role="dialog" aria-label={t("amoeba.workspace.period")}>
+        <div className={styles.periodModes}>
+          <Segmented
+            block
+            aria-label={t("amoeba.workspace.period")}
+            value={dim}
+            onChange={setDim}
+            options={dimensions.map((value) => ({
+              value,
+              label: t(`amoeba.dim.${value}`),
+            }))}
+          />
+        </div>
+        {calendar}
+      </div>
+    ),
   };
 
   function finishSelection() {
@@ -155,79 +175,67 @@ export function BoardPeriodPicker() {
   }
 
   return (
-    <div className={styles.periodControl}>
-      <Segmented
-        size="small"
-        aria-label={t("amoeba.workspace.period")}
-        value={dim}
-        onChange={(value) => {
-          setEditing(false);
-          setDim(value);
-        }}
-        options={dimensions.map((value) => ({
-          value,
-          label: t(`amoeba.dim.${value}`),
-        }))}
-      />
-      <div
-        className={styles.periodField}
-        data-editing={editing}
-        data-range={dim === "range"}
-        onKeyDownCapture={(event) => {
-          if (editing && event.key === "Escape") {
-            event.stopPropagation();
-            finishSelection();
-          }
-        }}
+    <div
+      className={styles.periodField}
+      data-editing={editing}
+      data-range={dim === "range"}
+      onKeyDownCapture={(event) => {
+        if (editing && event.key === "Escape") {
+          event.stopPropagation();
+          finishSelection();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        className={styles.periodTrigger}
+        tabIndex={editing ? -1 : 0}
+        aria-label={`${t("amoeba.workspace.period")} · ${label}`}
+        aria-haspopup="dialog"
+        aria-controls={editing ? panelId : undefined}
+        aria-expanded={editing}
+        onClick={() => setEditing(true)}
       >
-        <button
-          ref={trigger}
-          type="button"
-          className={styles.periodTrigger}
-          tabIndex={editing ? -1 : 0}
-          aria-label={`${t("amoeba.workspace.period")} · ${label}`}
-          aria-expanded={editing}
-          onClick={() => setEditing(true)}
-        >
-          <CalendarDays size={15} strokeWidth={1.65} aria-hidden />
-          <span>{label}</span>
-        </button>
-        {editing &&
-          (dim === "range" ? (
-            <DatePicker.RangePicker
-              classNames={{ popup: { root: styles.periodRangePopup } }}
-              {...pickerProps}
-              maxDate={today}
-              format={format}
-              placeholder={[t("amoeba.periodStart"), t("amoeba.periodEnd")]}
-              value={[dayjs(start), dayjs(asof)]}
-              onChange={(dates) => {
-                if (dates?.[0] && dates[1]) {
-                  select({
-                    dim,
-                    from: dates[0].format(format),
-                    anchor: dates[1].format(format),
-                  });
-                  finishSelection();
-                }
-              }}
-            />
-          ) : (
-            <DatePicker
-              {...pickerProps}
-              aria-label={t("amoeba.workspace.period")}
-              maxDate={dim === "d" ? today : dayjs(yesterday)}
-              picker={dim === "d" ? "date" : units[dim]}
-              value={dayjs(asof)}
-              onChange={(date) => {
-                if (date) {
-                  select({ dim, anchor: date.format(format) });
-                  finishSelection();
-                }
-              }}
-            />
-          ))}
-      </div>
+        <CalendarDays size={15} strokeWidth={1.65} aria-hidden />
+        <span>{label}</span>
+        <ChevronDown size={13} aria-hidden />
+      </button>
+      {editing &&
+        (dim === "range" ? (
+          <DatePicker.RangePicker
+            classNames={{ popup: { root: styles.periodRangePopup } }}
+            {...pickerProps}
+            maxDate={today}
+            format={format}
+            placeholder={[t("amoeba.periodStart"), t("amoeba.periodEnd")]}
+            value={[dayjs(start), dayjs(asof)]}
+            onChange={(dates) => {
+              if (dates?.[0] && dates[1]) {
+                select({
+                  dim,
+                  from: dates[0].format(format),
+                  anchor: dates[1].format(format),
+                });
+                finishSelection();
+              }
+            }}
+          />
+        ) : (
+          <DatePicker
+            {...pickerProps}
+            aria-label={t("amoeba.workspace.period")}
+            maxDate={dim === "d" ? today : dayjs(yesterday)}
+            picker={dim === "d" ? "date" : units[dim]}
+            value={dayjs(asof)}
+            onChange={(date) => {
+              if (date) {
+                select({ dim, anchor: date.format(format) });
+                finishSelection();
+              }
+            }}
+          />
+        ))}
     </div>
   );
 }

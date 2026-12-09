@@ -189,45 +189,13 @@ button.organizationTrigger {
   }
 }
 
-.periodControl {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 100%;
-  min-width: 0;
-
-  :global(.ant-segmented),
-  :global(.octop-segmented) {
-    padding: 3px;
-    border-radius: 8px;
-    background: var(--board-pill);
-    color: var(--board-muted);
-  }
-
-  :global(.ant-segmented-item-label),
-  :global(.octop-segmented-item-label) {
-    min-width: 30px;
-    min-height: 26px;
-    padding-inline: 9px;
-    line-height: 26px;
-    font-size: 13px;
-  }
-
-  :global(.ant-segmented-item-selected),
-  :global(.octop-segmented-item-selected),
-  :global(.ant-segmented-thumb),
-  :global(.octop-segmented-thumb) {
-    border-radius: 5px;
-    background: var(--board-card);
-    color: var(--board-brand);
-    font-weight: 600;
-    box-shadow: 0 1px 3px rgb(60 42 23 / 14%);
-  }
+.periodModes {
+  padding: 10px 10px 4px;
 }
 
 .periodField {
   position: relative;
+  min-width: 0;
   max-width: 100%;
   font-variant-numeric: tabular-nums;
 
@@ -249,7 +217,8 @@ button.organizationTrigger {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
+  max-width: 100%;
   min-height: 32px;
   padding: 0 10px;
   border: 1px solid var(--board-line);
@@ -258,12 +227,18 @@ button.organizationTrigger {
   color: var(--board-ink-2);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
 
   svg {
+    flex: none;
     color: var(--board-muted);
+  }
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   &:hover,

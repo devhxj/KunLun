@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { Blob } from "node:buffer";
 import { useState, type ReactNode } from "react";
 import {
@@ -9,15 +8,45 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   amoebaApi,
+  type AmoebaBusinessUnit,
   type AmoebaMetricCard,
   type AmoebaOverview,
 } from "../../../api/modules/amoeba";
 import { BoardPeriodProvider, useBoardPeriod } from "../BoardPeriod";
-import BoardV3, { type V3BoardDesign } from "./BoardV3";
-import { loadBoardModule } from "./loader";
+import * as designBindings from "../../../api/modules/amoebaDesignBindings";
+import { ApiResponseError } from "../../../api/responseError";
+import type { BindingResult } from "../../../api/modules/amoebaDesignBindings";
+import BoardV3, {
+  BoardFrameContent,
+  type BoardFrameAction,
+  type BoardFrameSnapshot,
+  type V3BoardDesign,
+} from "./BoardV3";
+
+const frame = vi.hoisted(() => ({ render: vi.fn(), renderContent: false }));
+vi.mock("../design/frame/BoardContentFrame", () => ({
+  BoardContentFrame: (props: {
+    snapshot: BoardFrameSnapshot;
+    onAction: (action: BoardFrameAction) => void;
+    onRendered: (versionId: string, revision: number) => void;
+    printRequest: number;
+  }) => {
+    frame.render(props);
+    if (frame.renderContent) return <BoardFrameContent {...props} />;
+    return (
+      <button
+        onClick={() =>
+          props.onRendered(props.snapshot.versionId, props.snapshot.revision)
+        }
+      >
+        iframe ready
+      </button>
+    );
+  },
+}));
 
 vi.mock("../../../hooks/useServerTimezone", () => ({
   useResolvedServerTimezone: () => "UTC",
@@ -76,16 +105,8 @@ function metric(
   };
 }
 
-let Board: Awaited<ReturnType<typeof loadBoardModule>>["default"];
-beforeAll(async () => {
-  const source = await readFile(
-    "src/pages/Amoeba/versions/BoardV3.tsx",
-    "utf8",
-  );
-  ({ default: Board } = await loadBoardModule(source, 1, "v3-regression"));
-});
-
 afterEach(() => {
+  frame.renderContent = false;
   [
     amoebaApi.hierarchy,
     amoebaApi.tree,
@@ -106,12 +127,13 @@ async function openBoard(
     asof: string | undefined,
   ) => AmoebaOverview,
   board?: ReactNode,
+  visibleUnits: readonly AmoebaBusinessUnit[] = units,
 ) {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
-  vi.spyOn(amoebaApi, "hierarchy").mockResolvedValue([...units]);
+  vi.spyOn(amoebaApi, "hierarchy").mockResolvedValue([...visibleUnits]);
   vi.spyOn(amoebaApi, "tree").mockResolvedValue({
-    departments: [...units],
+    departments: [...visibleUnits],
     restricted: false,
   });
   const sharedBoards = vi
@@ -187,7 +209,7 @@ async function openBoard(
     render(
       <BoardPeriodProvider>
         {serve && <ExplicitPeriod />}
-        {board ?? <Board />}
+        {board ?? <BoardV3 />}
       </BoardPeriodProvider>,
     );
   });
@@ -214,7 +236,20 @@ const financeTab = {
   },
 };
 
-function ComposedBoard({ tabs }: Pick<V3BoardDesign, "tabs">) {
+function ComposedBoard({
+  tabs,
+  onAccessRevoked,
+  onPreviewPending,
+  onPreviewRendered,
+  onPreviewError,
+}: Pick<
+  V3BoardDesign,
+  | "tabs"
+  | "onAccessRevoked"
+  | "onPreviewPending"
+  | "onPreviewRendered"
+  | "onPreviewError"
+>) {
   const [tabId, setTabId] = useState("core");
   return (
     <BoardV3
@@ -222,6 +257,10 @@ function ComposedBoard({ tabs }: Pick<V3BoardDesign, "tabs">) {
         tabs,
         tabId,
         onTabChange: setTabId,
+        onAccessRevoked,
+        onPreviewPending,
+        onPreviewRendered,
+        onPreviewError,
         frame: {
           title: "销售驾驶舱",
           accent: "#123456",
@@ -233,6 +272,312 @@ function ComposedBoard({ tabs }: Pick<V3BoardDesign, "tabs">) {
   );
 }
 
+it("opens registered chapters in registration order and keeps unregistered chapters reachable from the body", async () => {
+  const chapters = [
+    { id: "extra", title: "补充章节", components: [] },
+    { id: "details", title: "交易明细", components: [] },
+    { id: "summary", title: "交易概览", components: [] },
+  ];
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard
+      tabs={[
+        {
+          ...overviewTab,
+          versionId: "version",
+          config: {
+            template: "custom",
+            schemaVersion: 1,
+            chapters,
+            topNavChapterIds: ["summary", "details"],
+          },
+        },
+        financeTab,
+      ]}
+    />,
+  );
+
+  const trigger = screen.getByRole("combobox", { name: "切换看板章节" });
+  expect(trigger.tagName).toBe("SELECT");
+  expect(trigger.parentElement).toBe(
+    screen.getByRole("tab", { name: overviewTab.name }).parentElement,
+  );
+  expect(trigger).toHaveValue("summary");
+  expect(screen.getByRole("tab", { name: overviewTab.name })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const before = frame.render.mock.lastCall?.[0].snapshot as BoardFrameSnapshot;
+  expect(before.activeChapterId).toBe("summary");
+
+  const options = within(trigger).getAllByRole("option");
+  expect(options.map((option) => option.textContent)).toEqual([
+    "交易概览",
+    "交易明细",
+  ]);
+  fireEvent.change(trigger, { target: { value: "details" } });
+  expect(trigger).toHaveValue("details");
+  const current = frame.render.mock.lastCall?.[0]
+    .snapshot as BoardFrameSnapshot;
+  expect(current.activeChapterId).toBe("details");
+  expect(current.asof).toBe(before.asof);
+  expect(current.scope).toEqual(before.scope);
+
+  const onAction = vi.fn();
+  render(<BoardFrameContent snapshot={current} onAction={onAction} embedded />);
+  const nav = screen.getByRole("navigation", { name: "看板章节" });
+  expect(within(nav).getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(within(nav).getByRole("button", { name: "补充章节" }));
+  expect(onAction).toHaveBeenCalledWith({ type: "chapter", id: "extra" });
+
+  fireEvent.click(screen.getByRole("tab", { name: financeTab.name }));
+  expect(screen.queryByRole("combobox", { name: "切换看板章节" })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: overviewTab.name }));
+  expect(screen.getByRole("combobox", { name: "切换看板章节" })).toHaveValue(
+    "summary",
+  );
+});
+
+it("uses the only registered chapter as the direct tab entry", async () => {
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard
+      tabs={[
+        {
+          ...overviewTab,
+          versionId: "version",
+          config: {
+            template: "custom",
+            schemaVersion: 1,
+            chapters: [
+              { id: "extra", title: "补充章节", components: [] },
+              { id: "summary", title: "交易概览", components: [] },
+            ],
+            topNavChapterIds: ["summary"],
+          },
+        },
+      ]}
+    />,
+  );
+  expect(screen.queryByRole("combobox", { name: "切换看板章节" })).toBeNull();
+  expect(frame.render.mock.lastCall?.[0].snapshot.activeChapterId).toBe(
+    "summary",
+  );
+  act(
+    () =>
+      frame.render.mock.lastCall?.[0].onAction({
+        type: "chapter",
+        id: "extra",
+      }),
+  );
+  expect(frame.render.mock.lastCall?.[0].snapshot.activeChapterId).toBe(
+    "extra",
+  );
+  fireEvent.click(screen.getByRole("tab", { name: overviewTab.name }));
+  expect(frame.render.mock.lastCall?.[0].snapshot.activeChapterId).toBe(
+    "summary",
+  );
+});
+
+it.each([
+  {
+    topic: "oil",
+    tabName: "油品",
+    chapters: [
+      ["overview", "经营综述"],
+      ["sales", "销售分析"],
+      ["budget", "预算分析"],
+      ["discount", "折扣分析"],
+      ["customers", "客户分析"],
+      ["operations", "运营分析"],
+      ["benchmark", "对标分析"],
+    ],
+    overviewHeading: "省公司 · 经营要点",
+    menuTarget: "预算分析",
+    menuHeading: "预算分析",
+    moduleTarget: "销售分析",
+  },
+  {
+    topic: "energy",
+    tabName: "新能源",
+    chapters: [
+      ["overview", "经营综述"],
+      ["assets", "设备与站数"],
+      ["charging-volume", "充电量分析"],
+      ["service-fees", "服务费分析"],
+      ["discount-profit", "折扣与毛利"],
+    ],
+    overviewHeading: "新能源业务 · 经营综述",
+    menuTarget: "设备与站数",
+    menuHeading: "设备与站数 · 明细",
+    moduleTarget: "充电量分析",
+  },
+])(
+  "opens the default $topic report and switches chapters from the tab menu and a module card",
+  async ({
+    topic,
+    tabName,
+    chapters,
+    overviewHeading,
+    menuTarget,
+    menuHeading,
+    moduleTarget,
+  }) => {
+    frame.renderContent = true;
+    const { overview } = await openBoard(
+      undefined,
+      undefined,
+      <ComposedBoard
+        tabs={[
+          { ...overviewTab, config: { template: "custom" } },
+          {
+            id: topic,
+            name: tabName,
+            enabled: true,
+            versionId: `v3-${topic}`,
+            config: {
+              template: topic,
+              schemaVersion: 1,
+              chapters: chapters.map(([id, title]) => ({
+                id,
+                title,
+                components: [
+                  {
+                    kind: "businessReport",
+                    reportSection: id,
+                    id: `report-${id}`,
+                    title: "",
+                    width: "full",
+                  },
+                ],
+              })),
+              topNavChapterIds: chapters.map(([id]) => id),
+            },
+          },
+        ]}
+      />,
+    );
+
+    const tab = screen.getByRole("tab", { name: tabName });
+    await act(async () => {
+      fireEvent.click(tab);
+    });
+    const badge = within(screen.getByRole("tablist")).getByText(
+      "amoeba.workspace.tabInUse",
+    );
+    expect(badge).toBeVisible();
+    expect(tab.parentElement).toContainElement(badge);
+    expect(
+      await screen.findByRole("heading", { name: overviewHeading }),
+    ).toBeVisible();
+    expect(screen.queryByRole("navigation", { name: "经营专题" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "看板章节" })).toBeNull();
+    expect(overview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: "business", dept: 1, dim: "d" }),
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "切换看板章节" });
+    expect(trigger.tagName).toBe("SELECT");
+    expect(trigger.parentElement).toBe(tab.parentElement);
+    expect(trigger).toHaveValue("overview");
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: new RegExp(`^${moduleTarget}`) }),
+      );
+    });
+    expect(
+      within(trigger).getByRole("option", {
+        name: moduleTarget,
+        selected: true,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: moduleTarget }),
+    ).toBeVisible();
+    expect(screen.queryByRole("heading", { name: overviewHeading })).toBeNull();
+    expect(tab).toHaveAttribute("aria-selected", "true");
+
+    expect(
+      within(trigger)
+        .getAllByRole("option")
+        .map((item) => item.textContent),
+    ).toEqual(chapters.map(([, title]) => title));
+    await act(async () => {
+      fireEvent.change(trigger, {
+        target: {
+          value: chapters.find(([, title]) => title === menuTarget)?.[0],
+        },
+      });
+    });
+    expect(
+      within(trigger).getByRole("option", { name: menuTarget, selected: true }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: menuHeading }),
+    ).toBeVisible();
+  },
+  30_000,
+);
+
+it("renders the designed sections in order and refreshes real bindings with the reporting day", async () => {
+  const tabs: V3BoardDesign["tabs"] = [
+    {
+      ...overviewTab,
+      config: {
+        ...overviewTab.config,
+        sections: [
+          { title: "销量读数", kind: "kpis", metrics: ["oil", "kwh"] },
+          {
+            title: "折扣明细",
+            kind: "table",
+            metrics: ["dis1"],
+            width: "half",
+          },
+          { title: "油品走势", kind: "trend", metrics: ["oil"], width: "half" },
+        ],
+      },
+    },
+  ];
+  const { overview } = await openBoard(
+    undefined,
+    (response, asof) => ({
+      ...response,
+      metrics: {
+        ...response.metrics,
+        oil: metric("oil", "油品销量", asof === "2026-11-29" ? 42 : 0),
+      },
+    }),
+    <ComposedBoard tabs={tabs} />,
+  );
+  const sales = within(await screen.findByRole("region", { name: "销量读数" }));
+  expect(overview).toHaveBeenCalledWith(
+    expect.objectContaining({ source: "mcp" }),
+  );
+  expect(sales.getByRole("button", { name: /油品销量/ })).toHaveTextContent(
+    /0\s*吨/,
+  );
+  expect(sales.getByRole("button", { name: /充电量/ })).toHaveTextContent("—");
+  expect(sales.queryByText("示例")).toBeNull();
+  const ledger = screen.getByRole("table", { name: "折扣明细" });
+  expect(
+    within(ledger).getByRole("rowheader", { name: /折扣项目1/ }),
+  ).toBeVisible();
+  expect(
+    ledger.compareDocumentPosition(
+      screen.getByRole("heading", { name: "油品走势" }),
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "运营小结" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "手选 11 月 29 日" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /油品销量/ })).toHaveTextContent(
+      /42\s*吨/,
+    ),
+  );
+});
+
 it("uses stable business IDs for overview drilldown and renders finance block order and chart style", async () => {
   await openBoard(
     undefined,
@@ -240,10 +585,14 @@ it("uses stable business IDs for overview drilldown and renders finance block or
     <ComposedBoard tabs={[financeTab, overviewTab]} />,
   );
   expect(screen.getByRole("heading", { name: "销售驾驶舱" })).toBeVisible();
-  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-    "财务与折扣",
-    "全省经营",
-  ]);
+  const [finance, overview] = screen.getAllByRole("tab");
+  expect(finance).toHaveAccessibleName("财务与折扣");
+  expect(overview).toHaveAccessibleName("全省经营");
+  expect(finance).toHaveTextContent("🧾");
+  expect(overview).toHaveTextContent("📊");
+  const badge = "amoeba.workspace.tabInUse";
+  expect(within(overview).getByText(badge)).toBeVisible();
+  expect(within(finance).queryByText(badge)).toBeNull();
   const kpis = within(screen.getByRole("region", { name: "核心指标" }));
   fireEvent.click(kpis.getByRole("button", { name: /折扣总额/ }));
   const discount = await screen.findByRole("table", { name: "九项折扣构成" });
@@ -251,6 +600,8 @@ it("uses stable business IDs for overview drilldown and renders finance block or
   expect(
     screen.getByRole("tab", { name: "财务与折扣", selected: true }),
   ).toBeVisible();
+  expect(within(finance).getByText(badge)).toBeVisible();
+  expect(within(overview).queryByText(badge)).toBeNull();
   expect(
     discount.compareDocumentPosition(trend) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
@@ -277,6 +628,43 @@ it("falls back to the first enabled tab and displays disabled drilldown metrics 
   const kpis = within(screen.getByRole("region", { name: "核心指标" }));
   expect(kpis.getByText("折扣总额")).toBeVisible();
   expect(kpis.queryByRole("button", { name: /折扣总额/ })).toBeNull();
+});
+
+it("shows the chosen icon and name on a new empty tab without requesting actuals", async () => {
+  const tab = {
+    id: "supply",
+    name: "库存周转",
+    icon: "📦",
+    enabled: true,
+    config: { template: "custom", heading: "", blocks: [], metrics: [] },
+  };
+  const { overview } = await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[tab]} />,
+  );
+  const empty = within(screen.getByRole("region", { name: "库存周转" }));
+  expect(empty.getByRole("heading", { name: "库存周转" })).toBeVisible();
+  expect(empty.getByText("📦")).toBeVisible();
+  expect(empty.getByText(/建设中/)).toBeVisible();
+  expect(screen.getByRole("tab", { name: "库存周转" })).toHaveTextContent("📦");
+  expect(overview).not.toHaveBeenCalled();
+});
+
+it("retries the failed overview from the error card and restores its content", async () => {
+  let fail = true;
+  await openBoard(undefined, (response) => {
+    if (fail) throw new Error("Unavailable");
+    return response;
+  });
+  const alert = within(
+    await screen.findByRole("alert", { name: "数据加载失败" }),
+  );
+  expect(alert.getByRole("heading", { name: "数据加载失败" })).toBeVisible();
+  fail = false;
+  fireEvent.click(alert.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("region", { name: "核心指标" })).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("renders only configured overview metrics and supports independently removing chart blocks", async () => {
@@ -330,6 +718,87 @@ it("opens visible static boards in the content panel and preserves the business 
   expect(screen.queryByRole("button", { name: period })).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "全省经营" }));
   expect(screen.getByRole("button", { name: period })).toBeVisible();
+});
+
+it("switches levels and peer stations within the selected branch", async () => {
+  const hierarchy: AmoebaBusinessUnit[] = [
+    ...units,
+    { department_id: 4, parent_id: 1, name: "第二分公司", level: "branch" },
+    { department_id: 5, parent_id: 4, name: "东区", level: "area" },
+    { department_id: 6, parent_id: 5, name: "东一站", level: "station" },
+    { department_id: 7, parent_id: 5, name: "东二站", level: "station" },
+  ];
+  const { overview } = await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[overviewTab, financeTab]} />,
+    hierarchy,
+  );
+  const levels = within(
+    screen.getByRole("group", { name: "amoeba.workspace.organizationLevel" }),
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "财务与折扣" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /amoeba\.workspace\.period ·/ }),
+  );
+  fireEvent.click(screen.getByRole("radio", { name: "amoeba.dim.m" }));
+  fireEvent.click(levels.getByRole("button", { name: "分公司" }));
+  const peer = () =>
+    screen.getByRole("combobox", { name: "amoeba.workspace.switchPeer" });
+  fireEvent.change(peer(), { target: { value: "4" } });
+  fireEvent.click(
+    levels.getByRole("button", { name: "amoeba.workspace.levels.station" }),
+  );
+  expect(
+    within(peer())
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["东一站", "东二站"]);
+  fireEvent.change(peer(), { target: { value: "7" } });
+  await waitFor(() =>
+    expect(overview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dept: 7, dim: "m" }),
+    ),
+  );
+  expect(screen.getByRole("navigation")).toHaveTextContent(
+    "第二分公司东区东二站",
+  );
+  fireEvent.click(
+    levels.getByRole("button", { name: "amoeba.workspace.levels.area" }),
+  );
+  await waitFor(() =>
+    expect(overview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dept: 5, dim: "m" }),
+    ),
+  );
+  expect(
+    screen.getByRole("tab", { name: "财务与折扣", selected: true }),
+  ).toBeVisible();
+});
+
+it("shows only the station level for a single-station viewer", async () => {
+  const { overview } = await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[overviewTab]} />,
+    [{ ...units[2], parent_id: null }],
+  );
+  const levels = within(
+    screen.getByRole("group", { name: "amoeba.workspace.organizationLevel" }),
+  );
+  expect(levels.getAllByRole("button")).toHaveLength(1);
+  expect(
+    levels.getByRole("button", {
+      name: "amoeba.workspace.levels.station",
+      pressed: true,
+    }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("combobox", { name: "amoeba.workspace.switchPeer" }),
+  ).toBeNull();
+  expect(overview).toHaveBeenLastCalledWith(
+    expect.objectContaining({ dept: 3 }),
+  );
 });
 
 it("shows the empty business state while retaining visible static navigation", async () => {
@@ -640,20 +1109,567 @@ it("shows a proportional sales chart when the reported categories reconcile", as
 
 it("restores the month and scope controls after a shared dashboard", async () => {
   const { overview } = await openBoard();
-  fireEvent.click(screen.getByRole("radio", { name: "amoeba.dim.m" }));
+  const periodButton = { name: /amoeba\.workspace\.period ·/ };
+  const periodPanel = { name: "amoeba.workspace.period" };
+  expect(screen.queryByRole("radio", { name: "amoeba.dim.m" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", periodButton));
+  fireEvent.click(
+    within(screen.getByRole("dialog", periodPanel)).getByRole("radio", {
+      name: "amoeba.dim.m",
+    }),
+  );
   fireEvent.click(screen.getByRole("tab", { name: "库存盘点" }));
   const frame = await screen.findByTitle("库存盘点");
   expect(frame).toHaveAttribute("sandbox", "allow-scripts");
   expect(frame.getAttribute("srcdoc")).toContain("<h1>库存明细</h1>");
-  expect(
-    screen.queryByRole("radiogroup", { name: "amoeba.workspace.period" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", periodButton)).toBeNull();
   expect(screen.queryByRole("navigation")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "总览" }));
   expect(await screen.findByRole("region", { name: "核心指标" })).toBeVisible();
-  expect(screen.getByRole("radio", { name: "amoeba.dim.m" })).toBeChecked();
+  const restored = screen.getByRole("button", periodButton);
+  expect(restored).toHaveTextContent("2026年11月1日 – 30日");
+  fireEvent.click(restored);
+  const panel = within(screen.getByRole("dialog", periodPanel));
+  expect(panel.getByRole("radio", { name: "amoeba.dim.m" })).toBeChecked();
+  fireEvent.keyDown(panel.getByRole("radio", { name: "amoeba.dim.m" }), {
+    key: "Escape",
+  });
+  expect(restored).toHaveFocus();
+  expect(restored).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByRole("navigation")).toHaveTextContent("省公司");
   expect(overview).toHaveBeenLastCalledWith(
     expect.objectContaining({ dept: 1, dim: "m" }),
   );
+});
+it("links calendar and detail date selections, keeps table sorting, and drills into a station", () => {
+  const date = "2026-11-02";
+  const other = "2026-11-01";
+  const key = "discount_online";
+  const binding: BindingResult = {
+    status: "partial",
+    reason: null,
+    date_from: other,
+    date_to: date,
+    as_of: date,
+    component_id: "calendar",
+    dimension: "date",
+    rows: [
+      { date: other, department_id: null, name: null, values: { [key]: 0 } },
+      { date, department_id: null, name: null, values: { [key]: 20 } },
+    ],
+    metrics: {
+      [key]: {
+        name: "线上折扣",
+        unit: "元",
+        aggregation: "sum",
+        definition: "模拟折扣",
+      },
+    },
+    reporting_sites: 1,
+    expected_sites: 2,
+  };
+  const snapshot: BoardFrameSnapshot = {
+    tabId: "finance",
+    versionId: "current",
+    revision: 1,
+    locale: "zh",
+    dim: "m",
+    asof: date,
+    topic: "finance",
+    metricPath: [],
+    units: [],
+    crumbs: [],
+    descendants: [],
+    drillTopics: [],
+    data: null,
+    raw: null,
+    employee: { data: [], loading: false, error: null },
+    filters: {},
+    bindings: {
+      calendar: binding,
+      details: { ...binding, component_id: "details" },
+      stations: {
+        ...binding,
+        status: "ready",
+        dimension: "site",
+        component_id: "stations",
+        rows: [
+          {
+            date: null,
+            department_id: 27,
+            name: "甲站",
+            values: { [key]: 20 },
+          },
+        ],
+      },
+      missing: "unavailable",
+    },
+    config: {
+      template: "finance",
+      schemaVersion: 1,
+      chapters: [
+        {
+          id: "discounts",
+          title: "折扣分析",
+          components: [
+            {
+              id: "calendar",
+              title: "折扣日历",
+              kind: "calendar",
+              width: "half",
+              metrics: [key],
+              binding: { id: "calendar", dimension: "date" },
+              emit: { date: "day" },
+            },
+            {
+              id: "details",
+              title: "折扣明细",
+              kind: "table",
+              width: "half",
+              metrics: [key],
+              binding: {
+                id: "details",
+                dimension: "date",
+                filters: { date: "day" },
+              },
+              emit: { date: "day" },
+            },
+            {
+              id: "stations",
+              title: "站点排名",
+              kind: "ranking",
+              width: "full",
+              metrics: [key],
+              binding: { id: "stations", dimension: "site" },
+            },
+            {
+              id: "missing",
+              title: "暂未接入",
+              kind: "table",
+              width: "full",
+              metrics: [key],
+              binding: { id: "missing", dimension: "date" },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const forwarded = vi.fn();
+  function Connected() {
+    const [filters, setFilters] = useState(snapshot.filters);
+    function handleAction(action: BoardFrameAction) {
+      forwarded(action);
+      if (action.type === "filter" && action.dimension === "date") {
+        setFilters({
+          date: action.value == null ? {} : { [action.id]: action.value },
+        });
+      }
+    }
+    return (
+      <BoardFrameContent
+        snapshot={{ ...snapshot, filters }}
+        onAction={handleAction}
+        embedded
+      />
+    );
+  }
+  const view = render(<Connected />);
+  const calendar = within(
+    view.container.querySelector(
+      '[data-component-id="calendar"]',
+    ) as HTMLElement,
+  );
+  const details = within(screen.getByRole("table", { name: "折扣明细" }));
+  fireEvent.click(calendar.getByRole("button", { name: date + " 20 元" }));
+  expect(details.getByRole("button", { name: date })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  fireEvent.click(details.getByRole("button", { name: "线上折扣" }));
+  expect(
+    details.getByRole("columnheader", { name: "线上折扣" }),
+  ).toHaveAttribute("aria-sort", "descending");
+  expect(details.getAllByRole("row")[1]).toHaveTextContent(date);
+  fireEvent.click(details.getByRole("button", { name: other }));
+  expect(
+    calendar.getByRole("button", { name: other + " 0 元" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(
+    details.getByRole("columnheader", { name: "线上折扣" }),
+  ).toHaveAttribute("aria-sort", "descending");
+  fireEvent.click(screen.getByRole("button", { name: "甲站" }));
+  expect(forwarded).toHaveBeenLastCalledWith({ type: "unit", id: 27 });
+  expect(screen.getAllByText(/阿米巴 MCP 部分数据缺失/)).toHaveLength(2);
+  expect(screen.getByText("该区块的 MCP 数据不可用。")).toBeInTheDocument();
+});
+
+it("isolates a component render failure and retries on a new revision", () => {
+  const broken = {
+    status: "ready",
+    get rows(): BindingResult["rows"] {
+      throw new Error("fixture component render failure");
+    },
+  } as BindingResult;
+  const expectedError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const onComponentError = vi.fn();
+  const onComponentRecovered = vi.fn();
+  const snapshot: BoardFrameSnapshot = {
+    tabId: "finance",
+    versionId: "draft",
+    revision: 1,
+    locale: "en",
+    dim: "d",
+    asof: "2026-11-19",
+    topic: "finance",
+    metricPath: [],
+    units: [],
+    crumbs: [],
+    descendants: [],
+    drillTopics: [],
+    data: null,
+    raw: null,
+    employee: { data: [], loading: false, error: null },
+    filters: {},
+    bindings: { "broken-data": broken },
+    config: {
+      template: "finance",
+      schemaVersion: 1,
+      chapters: [
+        {
+          id: "broken-chapter",
+          title: "Discounts",
+          components: [
+            {
+              id: "broken-component",
+              title: "Discount trend",
+              kind: "trend",
+              width: "full",
+              metrics: ["dis"],
+              binding: { id: "broken-data", dimension: "date" },
+            },
+            {
+              id: "sibling",
+              title: "Sibling notice",
+              kind: "notice",
+              width: "half",
+              text: "Still rendered",
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const onAction = vi.fn();
+  const view = render(
+    <BoardFrameContent
+      snapshot={snapshot}
+      onAction={onAction}
+      onComponentError={onComponentError}
+      onComponentRecovered={onComponentRecovered}
+      embedded
+    />,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent("broken-component");
+  expect(screen.getByText("Still rendered")).toBeVisible();
+  expect(onComponentError).toHaveBeenLastCalledWith("broken-component");
+  expect(
+    screen.getByRole("button", { name: "Retry this section" }),
+  ).toBeEnabled();
+  view.rerender(
+    <BoardFrameContent
+      snapshot={{
+        ...snapshot,
+        revision: 2,
+        bindings: { "broken-data": "unavailable" },
+      }}
+      onAction={onAction}
+      onComponentError={onComponentError}
+      onComponentRecovered={onComponentRecovered}
+      embedded
+    />,
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(
+    screen.getByText("MCP data is unavailable for this section."),
+  ).toBeVisible();
+  expect(screen.getByText("Still rendered")).toBeVisible();
+  expect(onComponentRecovered).toHaveBeenLastCalledWith("broken-component");
+  expectedError.mockRestore();
+});
+it("requeries only linked bindings and prints after the current iframe is ready", async () => {
+  const result: BindingResult = {
+    status: "ready",
+    reason: null,
+    date_from: "2026-11-01",
+    date_to: "2026-11-30",
+    as_of: "2026-12-01T12:00:00Z",
+    component_id: "calendar",
+    dimension: "date",
+    rows: [
+      {
+        date: "2026-11-18",
+        department_id: null,
+        name: null,
+        values: { dis: 20 },
+      },
+    ],
+    metrics: {
+      dis: {
+        name: "Discount",
+        unit: "CNY",
+        aggregation: "sum",
+        definition: "Discount",
+      },
+    },
+    reporting_sites: 1,
+    expected_sites: 1,
+  };
+  const query = vi
+    .spyOn(designBindings, "queryDesignBinding")
+    .mockResolvedValue(result);
+  frame.render.mockClear();
+  const tab: V3BoardDesign["tabs"][number] = {
+    ...overviewTab,
+    versionId: "active-version",
+    revision: 8,
+    versionMode: "published",
+    config: {
+      ...overviewTab.config,
+      schemaVersion: 1,
+      chapters: [
+        {
+          id: "chapter",
+          title: "Discounts",
+          components: [
+            {
+              id: "calendar",
+              title: "Discount days",
+              kind: "calendar",
+              width: "half",
+              metrics: ["dis"],
+              binding: {
+                id: "calendar_data",
+                dimension: "date",
+                period: "monthToDate",
+              },
+              emit: { date: "day" },
+            },
+            {
+              id: "details",
+              title: "Discount detail",
+              kind: "table",
+              width: "half",
+              metrics: ["dis"],
+              binding: {
+                id: "details_data",
+                dimension: "date",
+                period: "monthToDate",
+                filters: { date: "day" },
+              },
+            },
+          ],
+        },
+        {
+          id: "additional",
+          title: "Additional reports",
+          components: [
+            {
+              id: "secondary",
+              title: "Secondary report",
+              kind: "table",
+              width: "full",
+              metrics: ["dis"],
+              binding: { id: "secondary_data", dimension: "date" },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const onPreviewPending = vi.fn();
+  const onPreviewRendered = vi.fn();
+  const onPreviewError = vi.fn();
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard
+      tabs={[tab]}
+      onPreviewPending={onPreviewPending}
+      onPreviewRendered={onPreviewRendered}
+      onPreviewError={onPreviewError}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      frame.render.mock.lastCall?.[0].snapshot.bindings.details_data,
+    ).toEqual(result),
+  );
+  const first = frame.render.mock.lastCall?.[0];
+  const print = screen.getByRole("button", { name: "打印当前视图" });
+  expect(print).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "iframe ready" }));
+  expect(print).toBeEnabled();
+  expect(onPreviewRendered).toHaveBeenCalledWith("active-version", 8);
+  onPreviewPending.mockClear();
+  fireEvent.click(print);
+  expect(frame.render.mock.lastCall?.[0].printRequest).toBe(1);
+  expect(first.snapshot.scope.departmentId).toBe(1);
+  expect(first.snapshot.timeZone).toBe("UTC");
+  expect(first.snapshot.data).toBeNull();
+  expect(first.snapshot.raw.metrics).toEqual({});
+  expect(
+    query.mock.calls.map(([, , id, body]) => [
+      id,
+      body.mode,
+      body.revision,
+      body.department_id,
+    ]),
+  ).toEqual([
+    ["calendar_data", "published", 8, 1],
+    ["details_data", "published", 8, 1],
+  ]);
+
+  act(() =>
+    first.onAction({
+      type: "filter",
+      dimension: "date",
+      id: "day",
+      value: "2026-11-18",
+    }),
+  );
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(3));
+  expect(query).toHaveBeenLastCalledWith(
+    "core",
+    "active-version",
+    "details_data",
+    expect.objectContaining({
+      filters: { date: "2026-11-18", site: undefined, department: undefined },
+    }),
+    expect.any(AbortSignal),
+  );
+  expect(print).toBeDisabled();
+  expect(onPreviewPending).toHaveBeenCalled();
+  expect(onPreviewRendered).toHaveBeenCalledTimes(1);
+  expect(onPreviewError).not.toHaveBeenCalled();
+  expect(frame.render.mock.lastCall?.[0].snapshot.revision).toBe(8);
+  expect(
+    frame.render.mock.lastCall?.[0].snapshot.bindings.calendar_data,
+  ).toEqual(result);
+  act(
+    () => frame.render.mock.lastCall?.[0].onAction({ type: "unit", id: 999 }),
+  );
+  expect(query).toHaveBeenCalledTimes(3);
+  act(() => frame.render.mock.lastCall?.[0].onAction({ type: "unit", id: 3 }));
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(5));
+  expect(
+    query.mock.calls
+      .slice(3)
+      .map(([, , id, body]) => [id, body.department_id, body.filters?.date]),
+  ).toEqual([
+    ["calendar_data", 3, undefined],
+    ["details_data", 3, undefined],
+  ]);
+  act(
+    () =>
+      frame.render.mock.lastCall?.[0].onAction({
+        type: "chapter",
+        id: "additional",
+      }),
+  );
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(6));
+  expect(query.mock.lastCall?.[2]).toBe("secondary_data");
+  expect(frame.render.mock.lastCall?.[0].snapshot.activeChapterId).toBe(
+    "additional",
+  );
+  act(
+    () =>
+      frame.render.mock.lastCall?.[0].onAction({
+        type: "chapter",
+        id: "chapter",
+      }),
+  );
+  await waitFor(() =>
+    expect(frame.render.mock.lastCall?.[0].snapshot.activeChapterId).toBe(
+      "chapter",
+    ),
+  );
+  expect(query).toHaveBeenCalledTimes(6);
+  fireEvent.click(screen.getByRole("button", { name: "刷新数据" }));
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(8));
+  expect(query.mock.calls.slice(6).map(([, , id]) => id)).toEqual([
+    "calendar_data",
+    "details_data",
+  ]);
+  query.mockRestore();
+});
+
+it("limits binding concurrency and invalidates the entire iframe on a rejected binding", async () => {
+  const pending: {
+    signal: AbortSignal | undefined;
+    complete: (value: BindingResult) => void;
+    reject: (error: Error) => void;
+  }[] = [];
+  const query = vi
+    .spyOn(designBindings, "queryDesignBinding")
+    .mockImplementation(
+      (_target, _version, _binding, _body, signal) =>
+        new Promise((complete, reject) =>
+          pending.push({ signal, complete, reject }),
+        ),
+    );
+  const onAccessRevoked = vi.fn();
+  const result: BindingResult = {
+    status: "empty",
+    reason: null,
+    date_from: "2026-11-01",
+    date_to: "2026-11-30",
+    as_of: "2026-12-01T12:00:00Z",
+    component_id: "component-0",
+    dimension: "date",
+    rows: [],
+    metrics: {},
+    reporting_sites: 0,
+    expected_sites: 1,
+  };
+  const tab: V3BoardDesign["tabs"][number] = {
+    ...overviewTab,
+    versionId: "active-version",
+    config: {
+      ...overviewTab.config,
+      schemaVersion: 1,
+      chapters: [
+        {
+          id: "chapter",
+          title: "Discounts",
+          components: Array.from({ length: 7 }, (_, index) => ({
+            id: "component-" + index,
+            title: "Report " + index,
+            kind: "table",
+            width: "full",
+            metrics: ["dis"],
+            binding: { id: "binding-" + index, dimension: "date" },
+          })),
+        },
+      ],
+    },
+  };
+  await openBoard(
+    undefined,
+    undefined,
+    <ComposedBoard tabs={[tab]} onAccessRevoked={onAccessRevoked} />,
+  );
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(4));
+  await act(async () => pending[0].complete(result));
+  expect(query).toHaveBeenCalledTimes(5);
+  await act(async () =>
+    pending[4].reject(new ApiResponseError(403, null, null)),
+  );
+  expect(onAccessRevoked).toHaveBeenCalledTimes(1);
+  expect(pending.slice(1).every(({ signal }) => signal?.aborted)).toBe(true);
+  expect(screen.queryByRole("button", { name: "iframe ready" })).toBeNull();
+  await act(async () => pending[2].complete(result));
+  expect(screen.queryByRole("button", { name: "iframe ready" })).toBeNull();
+  expect(query).toHaveBeenCalledTimes(5);
+  query.mockRestore();
 });

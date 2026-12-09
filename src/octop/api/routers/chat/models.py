@@ -32,7 +32,9 @@ class ChatTurnBody(BaseModel):
         description="Existing conversation thread. Omit to reuse or create the dashboard session thread.",
     )
     design_draft_id: str | None = Field(
-        default=None, max_length=128, description="Required draft for a tab design expert turn."
+        default=None,
+        max_length=128,
+        description="Required draft for a dashboard design expert turn.",
     )
     session_key: str | None = Field(
         default=None,
@@ -226,6 +228,11 @@ class RenameThreadBody(BaseModel):
 
 class HitlResumeBody(BaseModel):
     thread_id: str = Field(..., description="Conversation thread awaiting approval.")
+    design_draft_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Current editable draft when answering a dashboard design expert.",
+    )
     decisions: list[dict[str, Any]] = Field(
         ...,
         min_length=1,

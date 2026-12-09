@@ -257,7 +257,10 @@ async def test_persist_skill_package_ids_rejects_unknown_package(
     assert manager.get_config("AGENT01") == {}
 
 
-def test_build_harness_config_includes_existing_skill_package_dirs(manager: AgentManager) -> None:
+@pytest.mark.parametrize("backend_type", ["local_shell", "filesystem"])
+def test_runtime_mounts_package_at_default_workspace_root(
+    manager: AgentManager, backend_type: str
+) -> None:
     package_id = "PACK01"
     agent_id = "AGENT01"
     manager._repos.skill_package_repo.create(
@@ -269,15 +272,18 @@ def test_build_harness_config_includes_existing_skill_package_dirs(manager: Agen
         agent_id=agent_id,
         user_id=None,
         name="agent",
-        config_json='{"skill_package_ids":["PACK01", "MISSING"]}',
+        config_json=json.dumps(
+            {
+                "skill_package_ids": [package_id, "MISSING"],
+                "backend": {"type": backend_type, "virtual_mode": True},
+            }
+        ),
     )
     row = manager.get_row(agent_id)
     assert row is not None
 
-    cfg = manager._build_harness_config(row)
-
-    expected = str((manager.paths.skill_packages_dir / package_id / "skills").resolve())
-    assert expected in list(cfg.skills_dir or [])
+    cfg, *_ = manager._agent_runtime_bundle(row)
+    assert cfg.skills_dir == ["/.octop-packages/PACK01/skills"]
     persisted = manager.get_row(agent_id)
     assert persisted is not None
     assert json.loads(persisted.skill_package_ids or "[]") == ["PACK01", "MISSING"]

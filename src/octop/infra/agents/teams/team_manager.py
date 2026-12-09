@@ -34,6 +34,7 @@ from octop_harness.teams.util import (
 
 from octop.i18n import tr
 from octop.i18n.domains.stream import format_stream_error
+from octop.infra.agents.experts.amoeba_design import DESIGN_EXPERT_PREFIX, design_expert_target
 from octop.infra.agents.teams.service import _user_may_use_member, is_team_agent
 from octop.infra.agents.threads.artifact import artifact_path_allowed, extract_artifact_paths
 from octop.infra.db.repos.agents import AgentRow
@@ -2869,6 +2870,13 @@ def _usable_shared_entry(
     return None
 
 
+def _is_design_peer(load_agent: Callable[[str], AgentRow | None], agent_id: str) -> bool:
+    if not agent_id.startswith(DESIGN_EXPERT_PREFIX):
+        return False
+    row = load_agent(agent_id)
+    return row is not None and design_expert_target(row) is not None
+
+
 def wire_shared_member_peers(
     harness_team: Any,
     *,
@@ -2899,14 +2907,16 @@ def wire_shared_member_peers(
         team_peers: Sequence[str] | None = None,
         **kwargs: Any,
     ) -> list[Any]:
-        peers = list(
-            original_list(
+        peers = [
+            entry
+            for entry in original_list(
                 user_id,
                 exclude_agent_id=exclude_agent_id,
                 team_peers=team_peers,
                 **kwargs,
             )
-        )
+            if not _is_design_peer(load_agent, entry.agent_id)
+        ]
         allow = _shared_member_allowlist(
             harness_team,
             exclude_agent_id=exclude_agent_id,
@@ -2918,7 +2928,7 @@ def wire_shared_member_peers(
         viewer = _peer_viewer(user_id, load_user)
         added: list[Any] = []
         for member_id in allow:
-            if member_id in seen:
+            if member_id in seen or _is_design_peer(load_agent, member_id):
                 continue
             entry = _usable_shared_entry(
                 harness_team,
@@ -2940,6 +2950,8 @@ def wire_shared_member_peers(
         return peers
 
     def resolve_peer_entry(from_agent_id: str, to_agent_id: str, user_id: str | int) -> Any:
+        if _is_design_peer(load_agent, to_agent_id):
+            raise ValueError("dashboard design experts cannot receive peer calls")
         try:
             return original_resolve(from_agent_id, to_agent_id, user_id)
         except ValueError as exc:
@@ -2966,6 +2978,18 @@ def wire_shared_member_peers(
 
     harness_team.list_peers = list_peers
     harness_team._resolve_peer_entry = resolve_peer_entry
+
+    original_invoke = getattr(harness_team, "_invoke_peer", None)
+    if original_invoke is not None:
+
+        async def invoke_peer(*, to_agent_id: str, **kwargs: Any) -> Any:
+            if to_agent_id.startswith(DESIGN_EXPERT_PREFIX) and await asyncio.to_thread(
+                _is_design_peer, load_agent, to_agent_id
+            ):
+                raise ValueError("dashboard design experts cannot receive peer calls")
+            return await original_invoke(to_agent_id=to_agent_id, **kwargs)
+
+        harness_team._invoke_peer = invoke_peer
     harness_team._octop_shared_member_peers = True
 
 

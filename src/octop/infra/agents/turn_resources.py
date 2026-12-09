@@ -64,14 +64,24 @@ async def resolve_turn_mcp(
     failure ignore ``harness`` when it is non-empty. Team dispatch keeps the
     names that loaded.
     """
-    from octop.infra.agents.experts.amoeba_design import design_expert_target
+    from octop.infra.agents.experts.amoeba_design import TAB_EXPERT_TARGET, design_expert_target
     from octop.infra.agents.teams.service import is_team_agent
 
     row = agent_manager.get_row(agent_id)
-    if is_team_agent(row) or (
-        agent_id.startswith("amdesign-") and row and design_expert_target(row)
-    ):
+    if is_team_agent(row):
         return None
+    design_target = design_expert_target(row) if agent_id.startswith("amdesign-") and row else None
+    if design_target is not None:
+        if design_target not in ("frame", TAB_EXPERT_TARGET) or row.user_id != user_id:
+            return None
+        from octop.infra.amoeba.design_mcp import AMOEBA_DESIGN_MCP
+
+        return ResolvedTurnMcp(
+            requested=[AMOEBA_DESIGN_MCP],
+            harness=[AMOEBA_DESIGN_MCP],
+            shown=[AMOEBA_DESIGN_MCP],
+            failed=[],
+        )
     owner_raw = getattr(row, "user_id", None) if row is not None else None
     owner_id = owner_raw if isinstance(owner_raw, int) else None
     extra_defaults = agent_manager.default_mcp_servers(agent_id)

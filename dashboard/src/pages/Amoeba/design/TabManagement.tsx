@@ -1,24 +1,32 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type DragEvent,
-  type FormEvent,
-} from "react";
+import { useEffect, useId, useRef, useState, type DragEvent } from "react";
 import {
   Alert,
   Button,
   Divider,
   Drawer,
   Input,
-  Segmented,
+  Modal,
+  Popconfirm,
+  Radio,
   Select,
   Spin,
   Switch,
-  Tag,
   Typography,
+  type InputRef,
 } from "antd";
-import { GripVertical } from "lucide-react";
+import {
+  GripVertical,
+  Network,
+  Pencil,
+  Plus,
+  Shield,
+  Trash2,
+  UsersRound,
+} from "lucide-react";
+import EmojiPicker from "@/components/EmojiPicker";
+import AudiencePickerRow from "@/components/StaticBoard/AudiencePickerRow";
+import SharedBoardAudiencePicker from "@/components/StaticBoard/SharedBoardAudiencePicker";
+import audienceStyles from "@/components/StaticBoard/SharedBoardEditor.module.less";
 import { useTranslation } from "react-i18next";
 import {
   amoebaDesignApi,
@@ -28,7 +36,9 @@ import {
   type DesignViewScope,
 } from "@/api/modules/amoebaDesign";
 import { apiErrorMessage, parseApiError } from "@/utils/apiError";
+import { ApiResponseError } from "@/api/responseError";
 import { tabManagementText } from "./tabManagementText";
+import { boardTabIcon, defaultTabIcon, tabIconOptions } from "../tabIcons";
 import styles from "./TabManagement.module.less";
 
 interface Props {
@@ -40,85 +50,6 @@ interface Props {
 
 type Copy = typeof tabManagementText.en;
 type ManagedTab = DesignCatalog["tabs"][number];
-
-function GrantList<T extends string | number>({
-  label,
-  options,
-  granted,
-  disabled,
-  copy,
-  onUpdate,
-}: {
-  label: string;
-  options: { id: T; name: string }[];
-  granted: T[];
-  disabled: boolean;
-  copy: Copy;
-  onUpdate: (ids: T[], accountId?: T) => void;
-}) {
-  const [candidate, setCandidate] = useState<T>();
-  const available = options.filter(({ id }) => !granted.includes(id));
-  const canGrant = available.some(({ id }) => id === candidate);
-
-  return (
-    <section className={styles.section} aria-label={label}>
-      <Typography.Text strong>{label}</Typography.Text>
-      {granted.length ? (
-        <ul className={styles.list}>
-          {granted.map((id) => {
-            const name = options.find((option) => option.id === id)?.name ?? id;
-            return (
-              <li className={styles.row} key={id}>
-                <span>{name}</span>
-                <Button
-                  size="small"
-                  aria-label={`${copy.revoke} · ${name}`}
-                  disabled={disabled}
-                  onClick={() =>
-                    onUpdate(
-                      granted.filter((item) => item !== id),
-                      id,
-                    )
-                  }
-                >
-                  {copy.revoke}
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <Typography.Text type="secondary">{copy.noGrants}</Typography.Text>
-      )}
-      <div className={styles.control}>
-        <Select<T>
-          className={styles.principalSelect}
-          aria-label={label}
-          placeholder={label}
-          value={canGrant ? candidate : undefined}
-          disabled={disabled || !available.length}
-          showSearch
-          optionFilterProp="label"
-          options={available.map(({ id, name }) => ({
-            value: id,
-            label: name,
-          }))}
-          onChange={setCandidate}
-        />
-        <Button
-          aria-label={`${copy.add} · ${label}`}
-          disabled={disabled || !canGrant}
-          onClick={() => {
-            if (candidate !== undefined)
-              onUpdate([...granted, candidate], candidate);
-          }}
-        >
-          {copy.add}
-        </Button>
-      </div>
-    </section>
-  );
-}
 
 function TabDetails({
   tab,
@@ -134,7 +65,6 @@ function TabDetails({
   busy: boolean;
   copy: Copy;
   onUpdate: (patch: {
-    name?: string;
     enabled?: boolean;
     view_scope?: DesignViewScope;
   }) => void;
@@ -145,22 +75,56 @@ function TabDetails({
   ) => void;
   onDesign?: () => void;
 }) {
-  const [name, setName] = useState(tab.name);
   const [inspected, setInspected] = useState<number>();
   const [access, setAccess] = useState<DesignAccess>("edit");
+  const [picker, setPicker] = useState<keyof DesignGrants | null>(null);
+  const { t } = useTranslation();
   const grants = access === "edit" ? tab.grants : tab.view_grants;
   const showGrants = access === "edit" || tab.view_scope === "selected";
   const account = catalog.users.find(({ id }) => id === inspected);
   const departmentLabels = new Map(
     catalog.departments.map(({ id, name }) => [id, name]),
   );
-  const departments = catalog.departments.map(({ id, name, parent_id }) => ({
-    id,
-    name:
-      parent_id !== null && departmentLabels.has(parent_id)
-        ? `${departmentLabels.get(parent_id)} / ${name}`
-        : name,
-  }));
+  const pickers = {
+    role_ids: {
+      label: copy.roles,
+      title: t("amoeba.sharedBoards.chooseRoles"),
+      icon: <Shield size={17} />,
+      names: new Map(catalog.roles.map((row) => [row.id, row.name])),
+    },
+    user_ids: {
+      label: copy.accounts,
+      title: copy.chooseAccounts,
+      icon: <UsersRound size={17} />,
+      names: new Map(catalog.users.map((row) => [row.id, row.name])),
+    },
+    department_ids: {
+      label: copy.departments,
+      title: t("amoeba.sharedBoards.chooseDepartments"),
+      icon: <Network size={17} />,
+      names: departmentLabels,
+    },
+  };
+  function confirmGrants(next: DesignGrants) {
+    setPicker(null);
+    if (!picker) return;
+    const before = new Set<string | number>(grants[picker]);
+    const after = new Set<string | number>(next[picker]);
+    const changed =
+      [...before].find((id) => !after.has(id)) ??
+      [...after].find((id) => !before.has(id));
+    if (changed === undefined) return;
+    if (picker === "user_ids") setInspected(Number(changed));
+    else if (before.has(changed)) {
+      const matches = (user: DesignCatalog["users"][number]) =>
+        picker === "role_ids"
+          ? user.role_id === changed
+          : user.department_ids.includes(Number(changed));
+      if (!account || !matches(account))
+        setInspected(catalog.users.find(matches)?.id);
+    }
+    onGrants(next, grants, access);
+  }
   const sources: string[] = [];
   if (account?.can_view) {
     if (account.role_id === "admin") {
@@ -198,29 +162,6 @@ function TabDetails({
       <Typography.Title level={4} style={{ margin: 0 }}>
         {tab.name}
       </Typography.Title>
-      <form
-        className={styles.control}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && name.trim() && name.trim() !== tab.name) {
-            onUpdate({ name: name.trim() });
-          }
-        }}
-      >
-        <Input
-          aria-label={copy.name}
-          value={name}
-          maxLength={80}
-          disabled={busy}
-          onChange={(event) => setName(event.target.value)}
-        />
-        <Button
-          htmlType="submit"
-          disabled={busy || !name.trim() || name.trim() === tab.name}
-        >
-          {copy.rename}
-        </Button>
-      </form>
       <div className={styles.row}>
         <span>{copy.showTab}</span>
         <Switch
@@ -245,9 +186,11 @@ function TabDetails({
       <Typography.Title level={5} style={{ margin: 0 }}>
         {copy.grantTitle}
       </Typography.Title>
-      <Segmented<DesignAccess>
+      <Radio.Group
+        className={audienceStyles.audienceChoices}
+        aria-label={copy.grantTitle}
         value={access}
-        onChange={setAccess}
+        onChange={(event) => setAccess(event.target.value)}
         disabled={busy}
         options={[
           { value: "edit", label: copy.editingAccess },
@@ -257,7 +200,8 @@ function TabDetails({
       {access === "view" && (
         <div className={styles.section}>
           <Typography.Text strong>{copy.viewScope}</Typography.Text>
-          <Select<DesignViewScope>
+          <Radio.Group
+            className={audienceStyles.audienceChoices}
             aria-label={copy.viewScope}
             value={tab.view_scope}
             disabled={busy}
@@ -265,71 +209,75 @@ function TabDetails({
               { value: "all", label: copy.allViewers },
               { value: "selected", label: copy.selectedPrincipals },
             ]}
-            onChange={(view_scope) => onUpdate({ view_scope })}
+            onChange={(event) => onUpdate({ view_scope: event.target.value })}
           />
-          <Typography.Text type="secondary">
-            {tab.view_scope === "all" ? copy.allViewersHint : copy.selectedHint}
-          </Typography.Text>
         </div>
       )}
       {showGrants && (
-        <>
-          <Typography.Text type="secondary">{copy.grantHint}</Typography.Text>
-          <div className={styles.grants} key={access}>
-            <GrantList
-              label={copy.roles}
-              options={catalog.roles}
-              granted={grants.role_ids}
-              disabled={busy}
-              copy={copy}
-              onUpdate={(role_ids, roleId) => {
-                if (
-                  roleId &&
-                  !role_ids.includes(roleId) &&
-                  account?.role_id !== roleId
-                ) {
-                  setInspected(
-                    catalog.users.find(({ role_id }) => role_id === roleId)?.id,
-                  );
-                }
-                onGrants({ ...grants, role_ids }, grants, access);
-              }}
-            />
-            <GrantList
-              label={copy.accounts}
-              options={catalog.users}
-              granted={grants.user_ids}
-              disabled={busy}
-              copy={copy}
-              onUpdate={(user_ids, accountId) => {
-                // Keep the affected account visible when one of its grants is revoked.
-                if (accountId !== undefined) setInspected(accountId);
-                onGrants({ ...grants, user_ids }, grants, access);
-              }}
-            />
-            <GrantList
-              label={copy.departments}
-              options={departments}
-              granted={grants.department_ids}
-              disabled={busy}
-              copy={copy}
-              onUpdate={(department_ids, id) => {
-                if (
-                  id !== undefined &&
-                  !department_ids.includes(id) &&
-                  !account?.department_ids.includes(id)
-                ) {
-                  setInspected(
-                    catalog.users.find(({ department_ids }) =>
-                      department_ids.includes(id),
-                    )?.id,
-                  );
-                }
-                onGrants({ ...grants, department_ids }, grants, access);
-              }}
-            />
+        <div>
+          <div className={audienceStyles.audienceRows}>
+            {(["role_ids", "user_ids", "department_ids"] as const).map(
+              (kind) => {
+                const { label, title, icon, names } = pickers[kind];
+                const lookup: ReadonlyMap<string | number, string> = names;
+                return (
+                  <AudiencePickerRow
+                    key={kind}
+                    label={label}
+                    chooseLabel={title}
+                    icon={icon}
+                    count={grants[kind].length}
+                    names={grants[kind].map(
+                      (id) => lookup.get(id) ?? String(id),
+                    )}
+                    open={picker === kind}
+                    disabled={busy}
+                    onOpen={() => setPicker(kind)}
+                  />
+                );
+              },
+            )}
           </div>
-        </>
+          <Typography.Text type="secondary">
+            {access === "view" ? copy.selectedHint : copy.grantHint}
+          </Typography.Text>
+        </div>
+      )}
+      {picker && (
+        <SharedBoardAudiencePicker
+          open
+          title={pickers[picker].title}
+          onClose={() => setPicker(null)}
+          {...(picker === "department_ids"
+            ? {
+                kind: "departments",
+                options: catalog.departments.map(({ id, name, parent_id }) => ({
+                  department_id: id,
+                  name,
+                  parent_id,
+                })),
+                value: grants.department_ids,
+                onConfirm: (department_ids) =>
+                  confirmGrants({ ...grants, department_ids }),
+              }
+            : picker === "role_ids"
+            ? {
+                kind: "list",
+                options: catalog.roles,
+                value: grants.role_ids,
+                onConfirm: (role_ids) => confirmGrants({ ...grants, role_ids }),
+              }
+            : {
+                kind: "list",
+                options: catalog.users.map(({ id, name }) => ({
+                  id: String(id),
+                  name,
+                })),
+                value: grants.user_ids.map(String),
+                onConfirm: (ids) =>
+                  confirmGrants({ ...grants, user_ids: ids.map(Number) }),
+              })}
+        />
       )}
       <div className={styles.section}>
         <Typography.Text strong>{copy.inspect}</Typography.Text>
@@ -384,9 +332,17 @@ export default function TabManagement({
   const [selected, setSelected] = useState<string>();
   const [dragging, setDragging] = useState<string>();
   const chipButtons = useRef(new Map<string, HTMLButtonElement>());
-  const keyboardFocus = useRef<string>(undefined);
+  const keyboardFocus = useRef<string | null>(undefined);
   const [dropTarget, setDropTarget] = useState<string>();
-  const [newName, setNewName] = useState("");
+  const [editor, setEditor] = useState<{
+    tab?: ManagedTab;
+    name: string;
+    icon: string;
+  } | null>(null);
+  const editorTrigger = useRef<HTMLElement | null>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<InputRef>(null);
+  const nameInputId = useId();
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -426,8 +382,9 @@ export default function TabManagement({
       try {
         await operation();
       } catch (reason: unknown) {
+        const code = parseApiError(reason)?.code;
         const conflict =
-          parseApiError(reason)?.code === "AMOEBA_DESIGN_CONFLICT" ||
+          code === "AMOEBA_DESIGN_CONFLICT" ||
           (reason instanceof Error &&
             /^Request failed: 409\b/.test(reason.message));
         setError(
@@ -435,7 +392,13 @@ export default function TabManagement({
             ? copy.conflict
             : apiErrorMessage(reason, copy.saveFailed, t),
         );
-        if (conflict) await refreshCatalog();
+        if (
+          conflict ||
+          code === "AMOEBA_DESIGN_TAB_IN_USE" ||
+          (reason instanceof ApiResponseError && reason.status === 404)
+        ) {
+          await refreshCatalog();
+        }
         return;
       }
       onChange();
@@ -454,14 +417,39 @@ export default function TabManagement({
     }
   }
 
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const name = newName.trim();
-    if (!name || busy || loading) return;
+  const name = editor?.name.trim() ?? "";
+  const editedTab = editor?.tab;
+  const nameChanged = name !== editedTab?.name;
+  const iconChanged =
+    editedTab && editor?.icon !== boardTabIcon(editedTab.id, editedTab.icon);
+  const canSubmit = !!name && (!editedTab || nameChanged || iconChanged);
+
+  function openEditor(trigger: HTMLElement, row?: ManagedTab) {
+    editorTrigger.current = trigger;
+    setError("");
+    setEditor({
+      tab: row,
+      name: row?.name ?? "",
+      icon: row ? boardTabIcon(row.id, row.icon) : defaultTabIcon,
+    });
+  }
+
+  function submitTab() {
+    if (!editor || !canSubmit || busy || loading) return;
     void save(async () => {
-      const result = await amoebaDesignApi.createTab(name);
-      setSelected(result.id);
-      setNewName("");
+      let id: string;
+      if (editedTab) {
+        await amoebaDesignApi.updateTab(editedTab.id, {
+          ...(nameChanged && { name }),
+          ...(iconChanged && { icon: editor.icon }),
+        });
+        id = editedTab.id;
+      } else {
+        id = (await amoebaDesignApi.createTab(name, editor.icon)).id;
+      }
+      setSelected(id);
+      keyboardFocus.current = id;
+      setEditor(null);
     });
   }
 
@@ -479,10 +467,25 @@ export default function TabManagement({
     return true;
   }
 
+  function deleteTab(row: ManagedTab, index: number) {
+    if (!row.can_delete || !catalog || busy || loading) return;
+    return save(async () => {
+      await amoebaDesignApi.deleteTab(row.id);
+      const next =
+        tab?.id === row.id
+          ? catalog.tabs[index + 1] ?? catalog.tabs[index - 1]
+          : tab;
+      setSelected(next?.id);
+      keyboardFocus.current = next?.id ?? null;
+    });
+  }
+
   const locked = busy || loading;
   useEffect(() => {
-    if (locked || !keyboardFocus.current) return;
-    chipButtons.current.get(keyboardFocus.current)?.focus();
+    if (locked || keyboardFocus.current === undefined) return;
+    (
+      chipButtons.current.get(keyboardFocus.current ?? "") ?? addButton.current
+    )?.focus();
     keyboardFocus.current = undefined;
   }, [locked]);
 
@@ -505,11 +508,11 @@ export default function TabManagement({
       open={open}
       onClose={busy ? undefined : onClose}
       closable={!busy}
-      keyboard={!busy}
+      keyboard={!busy && !editor}
       maskClosable={!busy}
     >
       <div className={styles.sections}>
-        {error && (
+        {error && !editor && (
           <Alert
             showIcon
             type="error"
@@ -538,110 +541,128 @@ export default function TabManagement({
                 <Typography.Title level={4} style={{ margin: 0 }}>
                   {copy.businessTabs}
                 </Typography.Title>
-                <form className={styles.control} onSubmit={create}>
-                  <Input
-                    aria-label={copy.createName}
-                    placeholder={copy.createName}
-                    maxLength={80}
-                    disabled={locked}
-                    value={newName}
-                    onChange={(event) => setNewName(event.target.value)}
-                  />
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    disabled={locked || !newName.trim()}
-                  >
-                    {copy.create}
-                  </Button>
-                </form>
-                {catalog.tabs.length ? (
-                  <>
-                    <Typography.Text type="secondary">
-                      {copy.orderHint}
-                    </Typography.Text>
-                    <ul className={styles.chips}>
-                      {catalog.tabs.map((row, index) => (
-                        <li
-                          key={row.id}
-                          data-drop={
-                            dropTarget === row.id && dragging !== row.id
+                <Typography.Text type="secondary">
+                  {catalog.tabs.length ? copy.orderHint : copy.noTabs}
+                </Typography.Text>
+                <ul className={styles.chips}>
+                  {catalog.tabs.map((row, index) => (
+                    <li
+                      key={row.id}
+                      className={styles.chip}
+                      data-selected={row.id === tab?.id || undefined}
+                      data-drop={dropTarget === row.id && dragging !== row.id}
+                      onDragOver={(event) => {
+                        if (!dragging || locked) return;
+                        event.preventDefault();
+                        if (event.dataTransfer)
+                          event.dataTransfer.dropEffect = "move";
+                        setDropTarget(row.id);
+                      }}
+                      onDrop={(event) => drop(event, index)}
+                    >
+                      <Button
+                        ref={(node) => {
+                          if (node instanceof HTMLButtonElement)
+                            chipButtons.current.set(row.id, node);
+                          else chipButtons.current.delete(row.id);
+                        }}
+                        className={styles.selector}
+                        type="text"
+                        shape="round"
+                        aria-label={`${row.name} ${
+                          row.enabled ? copy.enabled : copy.disabled
+                        }`}
+                        aria-pressed={row.id === tab?.id}
+                        aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"
+                        disabled={locked}
+                        onKeyDown={(event) => {
+                          if (!event.altKey) return;
+                          const previous = ["ArrowLeft", "ArrowUp"].includes(
+                            event.key,
+                          );
+                          const following = [
+                            "ArrowRight",
+                            "ArrowDown",
+                          ].includes(event.key);
+                          if (!previous && !following) return;
+                          event.preventDefault();
+                          if (moveTo(row.id, index + (previous ? -1 : 1))) {
+                            keyboardFocus.current = row.id;
                           }
-                          onDragOver={(event) => {
-                            if (!dragging || locked) return;
-                            event.preventDefault();
-                            if (event.dataTransfer)
-                              event.dataTransfer.dropEffect = "move";
-                            setDropTarget(row.id);
-                          }}
-                          onDrop={(event) => drop(event, index)}
+                        }}
+                        draggable={!locked}
+                        onDragStart={(event) => {
+                          if (locked) return;
+                          if (event.dataTransfer) {
+                            event.dataTransfer.effectAllowed = "move";
+                            event.dataTransfer.setData("text/plain", row.id);
+                          }
+                          setDragging(row.id);
+                          setSelected(row.id);
+                        }}
+                        onDragEnd={clearDrag}
+                        onClick={() => setSelected(row.id)}
+                      >
+                        <GripVertical size={15} aria-hidden="true" />
+                        <span aria-hidden>
+                          {boardTabIcon(row.id, row.icon)}
+                        </span>
+                        <span>{row.name}</span>
+                      </Button>
+                      <Button
+                        className={styles.chipAction}
+                        type="text"
+                        icon={<Pencil size={14} aria-hidden />}
+                        aria-label={copy.editTab(row.name)}
+                        title={copy.editTab(row.name)}
+                        aria-haspopup="dialog"
+                        disabled={locked}
+                        onClick={(event) =>
+                          openEditor(event.currentTarget, row)
+                        }
+                      />
+                      {row.can_delete && (
+                        <Popconfirm
+                          title={copy.confirmDelete(row.name)}
+                          okText={copy.delete}
+                          okButtonProps={{ danger: true }}
+                          cancelText={t("common.cancel")}
+                          onConfirm={() => deleteTab(row, index)}
                         >
                           <Button
-                            ref={(node) => {
-                              if (node instanceof HTMLButtonElement)
-                                chipButtons.current.set(row.id, node);
-                              else chipButtons.current.delete(row.id);
-                            }}
-                            className={styles.selector}
-                            type={row.id === tab?.id ? "primary" : "default"}
-                            shape="round"
-                            aria-label={`${row.name} ${
-                              row.enabled ? copy.enabled : copy.disabled
-                            }`}
-                            aria-pressed={row.id === tab?.id}
-                            aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"
+                            className={styles.chipAction}
+                            type="text"
+                            danger
+                            icon={<Trash2 size={14} aria-hidden />}
+                            aria-label={copy.deleteTab(row.name)}
+                            title={copy.deleteTab(row.name)}
                             disabled={locked}
-                            onKeyDown={(event) => {
-                              if (!event.altKey) return;
-                              const previous = [
-                                "ArrowLeft",
-                                "ArrowUp",
-                              ].includes(event.key);
-                              const following = [
-                                "ArrowRight",
-                                "ArrowDown",
-                              ].includes(event.key);
-                              if (!previous && !following) return;
-                              event.preventDefault();
-                              if (moveTo(row.id, index + (previous ? -1 : 1))) {
-                                keyboardFocus.current = row.id;
-                              }
-                            }}
-                            draggable={!locked}
-                            onDragStart={(event) => {
-                              if (locked) return;
-                              if (event.dataTransfer) {
-                                event.dataTransfer.effectAllowed = "move";
-                                event.dataTransfer.setData(
-                                  "text/plain",
-                                  row.id,
-                                );
-                              }
-                              setDragging(row.id);
-                              setSelected(row.id);
-                            }}
-                            onDragEnd={clearDrag}
-                            onClick={() => setSelected(row.id)}
-                          >
-                            <GripVertical size={15} aria-hidden="true" />
-                            <span>{row.name}</span>
-                            {!row.enabled && (
-                              <Tag style={{ margin: 0 }}>{copy.disabled}</Tag>
-                            )}
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <Typography.Text type="secondary">
-                    {copy.noTabs}
-                  </Typography.Text>
-                )}
+                          />
+                        </Popconfirm>
+                      )}
+                    </li>
+                  ))}
+                  <li>
+                    <Button
+                      ref={addButton}
+                      className={styles.selector}
+                      shape="circle"
+                      type="dashed"
+                      icon={<Plus size={16} />}
+                      title={copy.addTab}
+                      aria-label={copy.addTab}
+                      aria-haspopup="dialog"
+                      aria-expanded={!!editor && !editedTab}
+                      draggable={false}
+                      disabled={locked}
+                      onClick={(event) => openEditor(event.currentTarget)}
+                    />
+                  </li>
+                </ul>
               </section>
               {tab && (
                 <TabDetails
-                  key={`${tab.id}:${tab.name}`}
+                  key={tab.id}
                   tab={tab}
                   catalog={catalog}
                   busy={locked}
@@ -670,6 +691,63 @@ export default function TabManagement({
           </>
         )}
       </div>
+      <Modal
+        open={open && !!editor}
+        title={editedTab ? copy.editTitle : copy.newTab}
+        width={400}
+        centered
+        destroyOnHidden
+        focusTriggerAfterClose={false}
+        afterOpenChange={(visible) => {
+          if (visible) nameInput.current?.focus();
+        }}
+        closable={!busy}
+        keyboard={!busy}
+        maskClosable={!busy}
+        cancelText={t("common.cancel")}
+        cancelButtonProps={{ disabled: busy }}
+        onCancel={() => {
+          setEditor(null);
+          if (catalog) setError("");
+          editorTrigger.current?.focus();
+        }}
+        okText={editedTab ? copy.save : copy.create}
+        okButtonProps={{ disabled: locked || !canSubmit }}
+        confirmLoading={busy}
+        onOk={submitTab}
+      >
+        <div className={styles.newTabFields}>
+          <div className={styles.newTabField}>
+            <label htmlFor={nameInputId}>
+              {editedTab ? copy.name : copy.createName}
+            </label>
+            <Input
+              id={nameInputId}
+              ref={nameInput}
+              maxLength={80}
+              disabled={locked}
+              value={editor?.name ?? ""}
+              onChange={(event) =>
+                editor && setEditor({ ...editor, name: event.target.value })
+              }
+              onPressEnter={(event) => {
+                if (!event.nativeEvent.isComposing) submitTab();
+              }}
+            />
+          </div>
+          <div className={styles.newTabField}>
+            <span>{copy.icon}</span>
+            <EmojiPicker
+              label={copy.chooseIcon}
+              options={tabIconOptions}
+              value={editor?.icon}
+              onChange={(icon) => editor && setEditor({ ...editor, icon })}
+              disabled={locked}
+            />
+          </div>
+          {error && <Alert showIcon type="error" message={error} />}
+        </div>
+      </Modal>
     </Drawer>
   );
 }

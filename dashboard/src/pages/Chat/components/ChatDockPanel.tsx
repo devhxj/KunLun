@@ -85,7 +85,6 @@ interface ChatDockPanelProps {
   onSelectTab: (id: DockTabId) => void;
   onCloseTab: (id: DockTabId) => void;
   onOpenFile: (path: string, agentId?: string | null) => void;
-  onBoardVersionSubmitted?: (id: string, path?: string) => void;
   /** Open the commit graph tab from the git panel tools card. */
   onOpenGitHistory?: () => void;
   onDesignDraftCreated?: (draft: DesignVersion) => void;
@@ -247,7 +246,6 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
   onSelectTab,
   onCloseTab,
   onOpenFile,
-  onBoardVersionSubmitted,
   onOpenGitHistory,
   onDesignDraftCreated,
   boundDesignPath,
@@ -630,11 +628,6 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
                 agentId={fileAgent}
                 filePath={tab.path}
                 onActionsChange={getFileActionsHandler(tab.id)}
-                onBoardVersionCreated={
-                  onBoardVersionSubmitted
-                    ? (version) => onBoardVersionSubmitted(version.id, tab.path)
-                    : undefined
-                }
                 onDesignDraftCreated={onDesignDraftCreated}
                 boundDesignPath={boundDesignPath}
                 onSubmitBoundDesign={onSubmitBoundDesign}

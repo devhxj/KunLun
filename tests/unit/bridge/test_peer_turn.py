@@ -22,6 +22,7 @@ def test_bridge_turn_ws_payload_keeps_composer_fields() -> None:
             "agent_id": "main",
             "text": "hi",
             "thread_id": "thr_1",
+            "design_draft_id": "board-editor-draft",
             "knowledge_base_ids": ["kb1"],
             "hitl_policy": {"mode": "allow_all"},
             "conversation_mode": "ask",
@@ -43,6 +44,7 @@ def test_bridge_turn_ws_payload_keeps_composer_fields() -> None:
     assert out["skills"] == ["notes"]
     assert "request_id" not in out
     assert "agent_id" not in out
+    assert "design_draft_id" not in out
 
 
 def test_bridge_turn_ws_payload_defaults_empty_text() -> None:
@@ -60,7 +62,7 @@ def test_peer_turn_relay_waits_for_turn_ended() -> None:
 
 
 def test_user_turn_ws_keys_match_dashboard_frame() -> None:
-    frame_keys = set(UserTurnWsFrame.model_fields) - {"type"}
+    frame_keys = set(UserTurnWsFrame.model_fields) - {"type", "design_draft_id"}
     assert frame_keys == USER_TURN_WS_KEYS
 
 

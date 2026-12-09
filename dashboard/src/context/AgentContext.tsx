@@ -12,6 +12,7 @@ import { agentApi as legacyAgentApi } from "../api/modules/agent";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import type { AgentRuntimeApiFields } from "../utils/agentRuntimeConfig";
 import { userCan } from "../utils/permissions";
+import { designExpertPath } from "../utils/designExpertPath";
 import {
   retainDisconnectedBridgeAgents,
   toBridgeShadowAgentId,
@@ -140,8 +141,8 @@ export interface EnabledExpertsOptions {
 const STORAGE_KEY = "octop:active-agent";
 
 /**
- * Pure helper: narrow ``agents`` down to those that are "enabled" for the
- * chat surface (running experts). The same predicate is reused by:
+ * Select the enabled experts available in ordinary chat. The same predicate
+ * is reused by:
  *   • the chat page left sidebar (``Chat/index.tsx``)
  *   • the minimal-layout records pane (``MinimalRecordsHost`` — non-/chat
  *     routes like ``/experts`` show expert folders here)
@@ -156,12 +157,13 @@ export function selectEnabledExperts(
   options: EnabledExpertsOptions = {},
 ): OctopAgent[] {
   const { pinActive = false } = options;
-  const enabled = agents.filter(
+  const chatAgents = agents.filter((a) => !designExpertPath(a.template_name));
+  const enabled = chatAgents.filter(
     (a) => a.state === "running" || Boolean(a.bridge_disconnected),
   );
   if (!pinActive || !resolvedAgentId) return enabled;
   if (enabled.some((a) => a.agent_id === resolvedAgentId)) return enabled;
-  const pinnedActive = agents.find((a) => a.agent_id === resolvedAgentId);
+  const pinnedActive = chatAgents.find((a) => a.agent_id === resolvedAgentId);
   if (!pinnedActive) return enabled;
   return [pinnedActive, ...enabled];
 }
@@ -208,6 +210,7 @@ export function agentsSnapshotEqual(
         a.icon_url === b.icon_url &&
         a.color === b.color &&
         a.kind === b.kind &&
+        a.template_name === b.template_name &&
         a.bridge === b.bridge &&
         a.is_owner === b.is_owner &&
         a.is_shared === b.is_shared &&

@@ -33,6 +33,7 @@ from octop.infra.agents.acp import (
     install_acp_permission_queue,
     install_acp_tool_titles,
 )
+from octop.infra.agents.experts.amoeba_design import DESIGN_EXPERT_PREFIX
 from octop.infra.agents.memory.backend import memory_backend_from_agent_config
 from octop.infra.agents.memory.slim import MemorySlimCoordinator
 from octop.infra.agents.memory_shared_access import shared_memory_tools
@@ -113,6 +114,7 @@ from octop.infra.connectors.builder import (
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.db.repos.audit import ACTOR_SYSTEM
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.skills.package_mounts import SkillPackageMounts
 from octop.infra.skills.presentation import apply_skill_presentation, localize_skill_summary
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.skills.workspace_catalog import (
@@ -784,9 +786,18 @@ class AgentManager:
             )
             self._harness_manager.set_security_policy(self._security.harness_policy())
 
+        from octop.infra.agents.experts.amoeba_design import (
+            is_retired_design_expert,
+            remove_retired_design_experts,
+        )
+        from octop.infra.db.services import SharedServices
+
+        await remove_retired_design_experts(
+            SharedServices(self._paths, self._config, self._repos), self, self._expert_catalog
+        )
         rows = self._repos.agent_repo.list_all(include_disabled=False)
         for row in rows:
-            if row.last_state == "stopped":
+            if row.last_state == "stopped" or is_retired_design_expert(row):
                 continue
             try:
                 await asyncio.wait_for(
@@ -965,7 +976,6 @@ class AgentManager:
         defer_bootstrap: bool = False,
         workspace_initializer: Callable[[AgentRow, Any], Awaitable[None]] | None = None,
         start_agent: bool = True,
-        allow_amoeba_maintainer_id: bool = False,
         allow_amoeba_design_id: bool = False,
     ) -> AgentRow:
         """Create a new agent, persist to DB, and register with harness."""
@@ -975,18 +985,20 @@ class AgentManager:
         )
         from octop.infra.agents.experts.amoeba_maintainer import (  # noqa: PLC0415
             AMOEBA_BOARD_MAINTAINER_PREFIX,
+            AMOEBA_BOARD_MAINTAINER_TEMPLATE,
         )
 
         async with self._lock:
+            if spec.template_name == AMOEBA_BOARD_MAINTAINER_TEMPLATE:
+                raise OctopError(
+                    ErrorCode.EXPERT_TEMPLATE_NOT_FOUND, "dashboard maintenance expert was retired"
+                )
             if spec.template_name in DESIGN_TEMPLATES and not allow_amoeba_design_id:
                 raise OctopError(ErrorCode.FORBIDDEN, "open the design expert from its target")
             self._assert_agent_name_available(spec.user_id, spec.name)
             if spec.agent_id:
                 validate_custom_agent_id(spec.agent_id)
-                if (
-                    spec.agent_id.lower().startswith(AMOEBA_BOARD_MAINTAINER_PREFIX)
-                    and not allow_amoeba_maintainer_id
-                ) or (
+                if (spec.agent_id.lower().startswith(AMOEBA_BOARD_MAINTAINER_PREFIX)) or (
                     spec.agent_id.lower().startswith(DESIGN_EXPERT_PREFIX)
                     and not allow_amoeba_design_id
                 ):
@@ -1145,7 +1157,7 @@ class AgentManager:
                 mcp_servers=mcp_servers_json,
                 kind=kind,
                 last_state=None if start_agent else "stopped",
-                ignore_id_conflict=allow_amoeba_maintainer_id or allow_amoeba_design_id,
+                ignore_id_conflict=allow_amoeba_design_id,
             )
             if inserted is None:
                 raise OctopError(ErrorCode.AGENT_ID_TAKEN, f"agent_id {agent_id!r} already exists")
@@ -1453,7 +1465,9 @@ class AgentManager:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
         return updated
 
-    async def delete(self, agent_id: str) -> None:
+    async def delete(
+        self, agent_id: str, *, retired_workspace_dirs: set[Path] | None = None
+    ) -> None:
         """Remove agent from DB, harness runtime, workspace, memory, and checkpoints.
 
         Checkpoint rows and Postgres memory namespaces are not foreign keys
@@ -1489,23 +1503,30 @@ class AgentManager:
                 )
         self._bootstrap_known.pop(agent_id, None)
         self._plugin_tool_labels.pop(agent_id, None)
-        await asyncio.to_thread(
-            delete_agent_memory_and_checkpoints,
-            agent_id=agent_id,
-            thread_ids=thread_ids,
-            cfg=cfg,
-            octop_config=self._config,
-            workspace_dir=workspace_dir,
-            paths=self._paths,
-            namespace=self._runtime_memory_namespace(agent_id),
-        )
+        if retired_workspace_dirs is None or workspace_dir.resolve() in retired_workspace_dirs:
+            await asyncio.to_thread(
+                delete_agent_memory_and_checkpoints,
+                agent_id=agent_id,
+                thread_ids=thread_ids,
+                cfg=cfg,
+                octop_config=self._config,
+                workspace_dir=workspace_dir,
+                paths=self._paths if retired_workspace_dirs is None else None,
+                namespace=self._runtime_memory_namespace(agent_id),
+            )
         try:
             from octop.infra.agents.workspace.dir import remove_agent_host_dirs  # noqa: PLC0415
 
             await asyncio.to_thread(
-                remove_agent_host_dirs, cfg, paths=self._paths, agent_id=agent_id
+                remove_agent_host_dirs,
+                cfg,
+                paths=self._paths,
+                agent_id=agent_id,
+                retired_workspace_dirs=retired_workspace_dirs,
             )
         except OSError:
+            if retired_workspace_dirs is not None:
+                raise
             logger.exception("rmtree failed for %s; agent removed from DB anyway", workspace_dir)
         self._repos.agent_repo.delete(agent_id)
         from octop.infra.users.groups import RESOURCE_EXPERT, GroupAccess  # noqa: PLC0415
@@ -2315,6 +2336,60 @@ class AgentManager:
         finally:
             self._end_invocation(agent_id)
 
+    def _require_design_turn(
+        self, agent_id: str, thread_id: str, request: dict[str, Any] | None = None
+    ) -> None:
+        from octop.infra.agents.experts.amoeba_design import (
+            TAB_EXPERT_TARGET,
+            design_expert_target,
+        )
+
+        row = self.get_row(agent_id)
+        if row is None:
+            return
+        target = design_expert_target(row)
+        if target is None:
+            return
+
+        from octop.infra.amoeba.design import AmoebaDesign
+        from octop.infra.db.services import SharedServices
+        from octop.infra.gateway.threads import ThreadRegistry
+        from octop.infra.gateway.ws import WS_CHANNEL_ID
+        from octop.infra.users.identity import User
+
+        channel = ThreadRegistry.CHANNEL_DASHBOARD
+        if target not in ("frame", TAB_EXPERT_TARGET):
+            raise OctopError(ErrorCode.FORBIDDEN, "legacy tab conversations are read-only")
+        if request is not None and (
+            request.get("source") != f"{channel}/{WS_CHANNEL_ID}"
+            or str(request.get("user")) != str(row.user_id)
+        ):
+            raise OctopError(ErrorCode.FORBIDDEN, "design expert requires a dashboard conversation")
+        configurable = request.get("configurable") if request is not None else None
+        if isinstance(configurable, dict) and configurable.get("thread_id", thread_id) != thread_id:
+            raise OctopError(ErrorCode.FORBIDDEN, "design expert conversation is private")
+        thread = self._repos.thread_repo.get(thread_id)
+        if (
+            thread is None
+            or thread.agent_id != agent_id
+            or thread.user_id != row.user_id
+            or thread.channel_type != channel
+        ):
+            raise OctopError(ErrorCode.FORBIDDEN, "design expert conversation is private")
+        owner = self._repos.user_repo.get(thread.user_id)
+        if owner is None or owner.disabled:
+            raise OctopError(ErrorCode.FORBIDDEN, "design expert conversation is private")
+        user = User(
+            owner.id,
+            owner.username,
+            owner.role,
+            owner.display_name,
+            owner.locale,
+            owner.permissions,
+        )
+        services = SharedServices(paths=self._paths, config=self._config, repos=self._repos)
+        AmoebaDesign(services).require_bound_expert_draft(thread_id, user, expected_target=target)
+
     async def stream(self, agent_id: str, request: dict[str, Any]) -> AsyncIterator[Any]:
         """Stream harness chunks (Langfuse tracing handled inside octop-harness)."""
         if self._harness_manager is None:
@@ -2325,6 +2400,8 @@ class AgentManager:
             self._thread_execution_lock(agent_id, thread_id),
             self._track_invocation(agent_id),
         ):
+            if agent_id.startswith(DESIGN_EXPERT_PREFIX):
+                await asyncio.to_thread(self._require_design_turn, agent_id, thread_id, request)
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             req = self._prepare_stream_request(agent_id, request)
             await attach_managed_turn(self, agent_id, req)
@@ -2385,6 +2462,9 @@ class AgentManager:
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
         async with self._track_invocation(agent_id):
+            if agent_id.startswith(DESIGN_EXPERT_PREFIX):
+                thread_id = str(request.get("thread_id") or "")
+                await asyncio.to_thread(self._require_design_turn, agent_id, thread_id, request)
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             req = self._prepare_stream_request(agent_id, request)
             thread_id = str(req.get("thread_id") or thread_id_from_request(req) or "")
@@ -2418,6 +2498,8 @@ class AgentManager:
             self._thread_execution_lock(agent_id, thread_id),
             self._track_invocation(agent_id),
         ):
+            if agent_id.startswith(DESIGN_EXPERT_PREFIX):
+                await asyncio.to_thread(self._require_design_turn, agent_id, thread_id)
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             with (
                 hitl_thread_scope(thread_id),
@@ -3513,7 +3595,7 @@ class AgentManager:
         from octop.infra.agents.builtin_skills import store_skills_disabled  # noqa: PLC0415
 
         cfg = self.get_config(agent_id)
-        store_skills_disabled(cfg, disabled)
+        store_skills_disabled(cfg, self._design_skills_disabled(agent_id, disabled))
         self.persist_harness_config(agent_id, cfg)
         self.sync_skills_disabled(agent_id, skills_disabled_set(cfg))
 
@@ -3580,20 +3662,16 @@ class AgentManager:
         *,
         workspace_dir: Path | None = None,
     ) -> bool:
-        """Local backends that can mount global package host paths via skills_dir.
-
-        POSIX defaults use ``root_dir='/'``. Windows defaults scope the backend to
-        the agent workspace (``root_dir='/'`` is unsafe across drives) — both are
-        local host backends and may attach absolute ``skills_dir`` package roots.
-        """
+        """Accept local backends rooted at the host or the expert's own workspace."""
         if not isinstance(spec, dict):
             return False
         kind = str(spec.get("type") or "").lower()
         if kind not in {"local_shell", "filesystem"}:
             return False
-        root_dir = str(spec.get("root_dir") or "").strip()
-        if not root_dir:
-            return False
+        if spec.get("root_dir") is None:
+            # Harness resolves an omitted local root to the supplied workspace.
+            return workspace_dir is not None
+        root_dir = str(spec["root_dir"]).strip()
         from octop.infra.agents.workspace.dir import is_explicit_host_root  # noqa: PLC0415
 
         # ``/`` on POSIX, or a drive root (``C:/``) on Windows. Both can see the
@@ -3704,6 +3782,12 @@ class AgentManager:
         )
         configured = self._normalize_skills_dir_config(cfg.get("skills"))
         package_dirs = self._resolve_skill_package_dirs(agent_id) if supports_packages else []
+        config = getattr(agent, "config", None)
+        if config is None:
+            config = getattr(agent, "_config", None)
+        mounts = getattr(config, "backend", None)
+        if isinstance(mounts, SkillPackageMounts):
+            package_dirs = mounts.set_package_dirs(package_dirs)
         if getattr(row, "kind", None) == "managed":
             from octop.infra.agents.managed import managed_skill_dir  # noqa: PLC0415
 
@@ -3715,10 +3799,12 @@ class AgentManager:
             )
             skill_dirs = [runner_dir, *package_dirs] if runner_dir else list(package_dirs)
         else:
-            skill_dirs = configured + package_dirs
-        config = getattr(agent, "config", None)
-        if config is None:
-            config = getattr(agent, "_config", None)
+            from octop.infra.agents.experts.amoeba_design import design_expert_target
+            from octop.infra.agents.teams import is_team_agent
+
+            if is_team_agent(row):
+                return
+            skill_dirs = package_dirs if design_expert_target(row) else configured + package_dirs
         if config is not None and hasattr(config, "skills_dir"):
             config.skills_dir = skill_dirs or None
         reload = getattr(agent, "reload_subagents", None)
@@ -4049,8 +4135,14 @@ class AgentManager:
         disabled = skills_disabled_set(cfg)
         store = self._skill_package_store()
         package_by_slug: dict[str, dict[str, Any]] = {}
+        owner = self.get_row(agent_id)
         for package_id in package_ids:
-            if self._repos.skill_package_repo.get(package_id) is None:
+            package = self._repos.skill_package_repo.get(package_id)
+            if package is None or (
+                owner
+                and owner.user_id is not None
+                and not self._skill_package_visible(owner.user_id, package)
+            ):
                 continue
             for summary in store.list_skill_summaries(package_id):
                 slug = str(summary.get("slug") or "").strip()
@@ -4061,7 +4153,9 @@ class AgentManager:
                     **summary,
                     "kind": "package",
                     "package_id": package_id,
-                    "enabled": slug not in disabled and name not in disabled,
+                    "enabled": not summary.get("corrupt")
+                    and slug not in disabled
+                    and name not in disabled,
                 }
 
         merged: dict[str, dict[str, Any]] = {}
@@ -4105,9 +4199,23 @@ class AgentManager:
         await _fill_missing_subagent_colors(agent, rows)
         return rows
 
+    def _design_skills_disabled(self, agent_id: str, disabled: set[str]) -> set[str]:
+        if agent_id.startswith("amdesign-"):
+            from octop.infra.agents.experts.amoeba_design import (
+                design_expert_target,
+                design_skill_for_target,
+            )
+
+            row = self.get_row(agent_id)
+            if row is not None and (skill := design_skill_for_target(design_expert_target(row))):
+                return disabled - {skill}
+        return disabled
+
     def sync_skills_disabled(self, agent_id: str, disabled: set[str]) -> None:
         """Push ``skills_disabled`` to the running harness agent (hot update)."""
-        self.get_agent(agent_id).set_skills_disabled(disabled)
+        self.get_agent(agent_id).set_skills_disabled(
+            self._design_skills_disabled(agent_id, disabled)
+        )
 
     def sync_tools_disabled(self, agent_id: str, disabled: set[str]) -> None:
         """Push ``tools_disabled`` to the running harness agent (hot update).
@@ -4148,8 +4256,8 @@ class AgentManager:
         from octop_harness.plugins import PluginRegistry
 
         from octop.infra.agents.experts.amoeba_design import (
-            DESIGN_TOOLS_DISABLED,
             design_expert_target,
+            design_tools_disabled,
         )
         from octop.infra.agents.settings.tool_catalog import effective_tools_disabled
         from octop.infra.agents.teams import host_tools_disabled, is_team_agent
@@ -4167,8 +4275,8 @@ class AgentManager:
         row = self.get_row(agent_id)
         if is_team_agent(row):
             disabled = set(host_tools_disabled(disabled))
-        if row is not None and design_expert_target(row):
-            disabled.update(DESIGN_TOOLS_DISABLED)
+        if row is not None and (target := design_expert_target(row)):
+            disabled = design_tools_disabled(target, set(disabled))
         self.sync_tools_disabled(agent_id, disabled)
 
     # ------------------------------------------------------------------
@@ -4231,6 +4339,7 @@ class AgentManager:
             try:
                 from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
 
+                await self._refresh_design_expert_template(row)
                 cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
                 # Team hosts already have AGENTS/SOUL/MEMORY from seed_team_template.
                 # Managed agents only keep AGENTS.md; the ACP runner owns skills
@@ -4277,13 +4386,15 @@ class AgentManager:
         user_display: str = "User",
     ) -> None:
         from octop.infra.agents.experts.amoeba_design import (  # noqa: PLC0415
-            DESIGN_TOOLS_DISABLED,
+            TAB_EXPERT_TARGET,
             design_expert_target,
+            design_tools_disabled,
         )
         from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
 
         team_host = is_team_agent(row)
-        design_expert = design_expert_target(row) is not None
+        design_target = design_expert_target(row)
+        design_expert = design_target is not None
         uid = self._connector_uid_for(row)
         if uid is not None and not team_host and not design_expert:
             inject_missing_gateway_tools(
@@ -4299,7 +4410,27 @@ class AgentManager:
         if team_host:
             self.strip_team_host_runtime_tools(row.agent_id)
         if design_expert:
-            self.sync_tools_disabled(row.agent_id, set(cfg.tools_disabled) | DESIGN_TOOLS_DISABLED)
+            self.sync_tools_disabled(
+                row.agent_id, design_tools_disabled(design_target, set(cfg.tools_disabled))
+            )
+        if design_target in ("frame", TAB_EXPERT_TARGET) and row.user_id is not None:
+            from octop.infra.amoeba.design_mcp import (  # noqa: PLC0415
+                AMOEBA_DESIGN_MCP,
+                build_design_mcp_tools,
+            )
+            from octop.infra.db.services import SharedServices  # noqa: PLC0415
+
+            tools = build_design_mcp_tools(
+                SharedServices(self._paths, self._config, self._repos),
+                user_id=row.user_id,
+                agent_id=row.agent_id,
+                target=design_target,
+                workspace=agent.workspace,
+            )
+            # Register the in-process tools with the harness MCP turn filter.
+            agent.config.mcp_server_configs[AMOEBA_DESIGN_MCP] = {}
+            agent.append_mcp_tools(tools)
+            self.sync_skills_disabled(row.agent_id, set(cfg.skills_disabled))
         tool_set: frozenset[str] = getattr(agent, "_mcp_tool_name_set", frozenset())
         logger.info(
             "Agent %s started with mcp_servers=%s mcp_tool_count=%d tools_sample=%s",
@@ -4308,24 +4439,19 @@ class AgentManager:
             len(tool_set),
             sorted(tool_set)[:8],
         )
-        if not team_host and not design_expert and getattr(row, "kind", None) != "managed":
+        if not team_host and getattr(row, "kind", None) != "managed":
             ws = agent.workspace
             try:
                 from octop.infra.agents.builtin_skills import (  # noqa: PLC0415
                     sync_octop_builtin_skills,
                 )
-                from octop.infra.agents.experts.amoeba_maintainer import (  # noqa: PLC0415
-                    is_amoeba_board_maintainer,
-                    upgrade_maintainer_conversation,
-                )
 
-                board_maintainer = is_amoeba_board_maintainer(row)
                 synced_skills = await sync_octop_builtin_skills(
                     ws,
-                    amoeba_board_maintenance=board_maintainer,
+                    expert_template=row.template_name
+                    if design_target in ("frame", TAB_EXPERT_TARGET)
+                    else None,
                 )
-                if board_maintainer:
-                    await upgrade_maintainer_conversation(ws)
                 logger.info(
                     "Agent %s: synced Octop built-in skills=%s",
                     row.agent_id,
@@ -4681,6 +4807,18 @@ class AgentManager:
             count,
         )
 
+    async def _refresh_design_expert_template(self, row: AgentRow) -> None:
+        from octop.infra.agents.experts.amoeba_design import (
+            TAB_EXPERT_TARGET,
+            design_expert_target,
+        )
+
+        if row.template_name is not None and design_expert_target(row) in (
+            "frame",
+            TAB_EXPERT_TARGET,
+        ):
+            await self._seed_expert_template(row, row.template_name)
+
     # ------------------------------------------------------------------
     # Internal — background reload worker
     # ------------------------------------------------------------------
@@ -4697,6 +4835,7 @@ class AgentManager:
             if self._harness_manager.shared_factory is None:
                 return
             try:
+                await self._refresh_design_expert_template(row)
                 cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
                 entry = await self._harness_manager.arebuild_agent(
                     agent_id,
@@ -4770,6 +4909,32 @@ class AgentManager:
             if owner is not None:
                 user_display = owner.display_name or owner.username or user_display
         cfg = self._build_harness_config(row)
+        from octop.infra.agents.experts.amoeba_design import design_expert_target
+        from octop.infra.agents.teams import is_team_agent
+        from octop.infra.agents.workspace.dir import is_explicit_host_root
+        from octop.infra.backend.resolve_backend import resolve_octop_backend
+
+        if row.kind != "managed" and not is_team_agent(row):
+            workspace_dir = self.resolve_workspace_dir(row.agent_id)
+            if self._backend_supports_host_skill_packages(cfg.backend, workspace_dir=workspace_dir):
+                package_dirs = self._resolve_skill_package_dirs(row.agent_id)
+                spec = cast(dict[str, Any], cfg.backend)
+                if design_expert_target(row) or (
+                    spec.get("virtual_mode", True)
+                    and not is_explicit_host_root(str(spec.get("root_dir") or ""))
+                ):
+                    # Install the router even on an empty workspace so the first mount is hot.
+                    mounts = SkillPackageMounts(
+                        resolve_octop_backend(
+                            spec,
+                            workspace_dir=workspace_dir,
+                            system_files_path=cfg.system_files_path or "",
+                        )
+                    )
+                    package_dirs = mounts.set_package_dirs(package_dirs)
+                    cfg = replace(cfg, backend=mounts)
+                configured = self._normalize_skills_dir_config(cfg.skills_dir)
+                cfg = replace(cfg, skills_dir=configured + package_dirs or None)
         metadata: dict[str, Any] = {
             "user_id": row.user_id,
             "description": row.description,
@@ -5010,8 +5175,10 @@ class AgentManager:
         from octop_harness.middleware.bootstrap import bootstrap_marker_exists  # noqa: PLC0415
 
         from octop.infra.agents.experts.amoeba_design import (  # noqa: PLC0415
-            DESIGN_TOOLS_DISABLED,
             design_expert_target,
+            design_reviewer_for_target,
+            design_skill_for_target,
+            design_tools_disabled,
         )
         from octop.infra.agents.workspace.dir import (  # noqa: PLC0415
             harness_workspace_path,
@@ -5071,7 +5238,9 @@ class AgentManager:
         from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
 
         team_host = is_team_agent(row)
-        design_expert = design_expert_target(row) is not None
+        design_target = design_expert_target(row)
+        design_expert = design_target is not None
+        design_reviewer = design_reviewer_for_target(design_target)
         scoped_tools = team_host or design_expert
 
         cron_tools: list[Any] | None = None
@@ -5227,6 +5396,16 @@ class AgentManager:
         ]
         if team_host:
             agent_middleware.append(HostDispatchGuardMiddleware(locale=agent_locale))
+        if design_expert:
+            from octop.infra.agents.middleware.design_draft import DesignDraftMiddleware
+
+            agent_middleware.append(
+                DesignDraftMiddleware(
+                    design_skill_for_target(design_target),
+                    design_reviewer,
+                    agent=lambda: self.get_agent(row.agent_id),
+                )
+            )
 
         merged_tools: list[Any] = []
         if cron_tools:
@@ -5297,16 +5476,7 @@ class AgentManager:
         skill_dirs: list[str] = []
         plugin_skills_disabled: set[str] = set()
         if not scoped_tools:
-            configured_skill_dirs = self._normalize_skills_dir_config(cfg.get("skills"))
-            package_skill_dirs = (
-                self._resolve_skill_package_dirs(row.agent_id)
-                if self._backend_supports_host_skill_packages(
-                    backend,
-                    workspace_dir=workspace_dir,
-                )
-                else []
-            )
-            skill_dirs = configured_skill_dirs + package_skill_dirs
+            skill_dirs = self._normalize_skills_dir_config(cfg.get("skills"))
             if self._plugin_manager is not None:
                 for plugin_item in self._plugin_manager.list_installed():
                     plugin_id = str(plugin_item.get("id") or "")
@@ -5358,6 +5528,23 @@ class AgentManager:
             for field_name in ("team_enabled", "subagents_auto_load"):
                 if field_name in _HARNESS_AGENT_CONFIG_FIELDS:
                     harness_fields[field_name] = False
+
+        if design_reviewer is not None:
+            from octop_harness.subagents.loader import parse_agent_markdown
+
+            from octop.infra.agents.experts.catalog import default_library_root
+            from octop.infra.agents.middleware.design_draft import DesignReviewerMiddleware
+
+            path = f"agents/{design_reviewer}.md"
+            template = default_library_root() / str(row.template_name) / path
+            reviewer_spec = parse_agent_markdown(
+                template.read_text(encoding="utf-8"), path_fragment=path, parent_tools=[]
+            )
+            if reviewer_spec is None or reviewer_spec["name"] != design_reviewer:
+                raise ValueError(f"Invalid dashboard design reviewer template: {path}")
+            reviewer_spec["tools"] = []
+            reviewer_spec["middleware"] = [DesignReviewerMiddleware()]
+            harness_fields["subagents"] = [reviewer_spec]
 
         harness_cfg = HarnessAgentConfig(
             name=self._runtime_memory_namespace(row.agent_id),
@@ -5413,7 +5600,7 @@ class AgentManager:
             if team_host:
                 disabled = set(host_tools_disabled(disabled))
             if design_expert:
-                disabled = set(disabled) | DESIGN_TOOLS_DISABLED
+                disabled = design_tools_disabled(design_target, set(disabled))
             harness_cfg.tools_disabled = frozenset(disabled)
         applied = policy.apply_to_config(harness_cfg)
         applied = self._apply_team_host_config(applied, row)

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import urlsplit
 
 import httpx
@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 TOOL_UNITS = "amoeba_units"
 TOOL_METRICS = "amoeba_metrics_data"
+TOOL_METRIC_CATALOG = "amoeba_metrics_catalog"
 TOOL_BUDGETS = "amoeba_budgets"
 TOOL_META = "amoeba_meta"
 TOOL_EMPLOYEES = "amoeba_employees"
@@ -63,7 +64,7 @@ async def _call_tool(url: str, token: str, name: str, arguments: dict[str, Any])
             ClientSession(read, write) as session,
         ):
             await session.initialize()
-            if name == TOOL_EMPLOYEES:
+            if name in (TOOL_EMPLOYEES, TOOL_METRIC_CATALOG):
                 tools = await session.list_tools()
                 if not any(tool.name == name for tool in tools.tools):
                     return None
@@ -139,6 +140,41 @@ async def fetch_units(url: str, token: str) -> list[dict[str, Any]]:
     if not isinstance(units, list):
         raise OctopError(ErrorCode.AMOEBA_SYNC_FAILED, "amoeba_units must return {units: [...]}")
     return units
+
+
+class SourceMetric(TypedDict):
+    metric_key: str
+    name: str
+    unit: str
+    aggregation: str
+    definition: str
+
+
+async def fetch_metric_catalog(url: str, token: str) -> dict[str, SourceMetric] | None:
+    """Return definitions by metric key, or None if the source has no catalog."""
+    data = await _call_tool(url, token, TOOL_METRIC_CATALOG, {})
+    if isinstance(data, dict):
+        data = data.get("result", data.get("metrics"))
+    if not isinstance(data, list):
+        return None
+    metrics: dict[str, SourceMetric] = {}
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        key, name, unit = row.get("metric_key"), row.get("name"), row.get("unit")
+        if not isinstance(key, str) or not key or not isinstance(name, str) or not name:
+            continue
+        if not isinstance(unit, str):
+            continue
+        aggregation, definition = row.get("aggregation"), row.get("definition")
+        metrics[key] = {
+            "metric_key": key,
+            "name": name,
+            "unit": unit,
+            "aggregation": aggregation if isinstance(aggregation, str) else "",
+            "definition": definition if isinstance(definition, str) else "",
+        }
+    return metrics
 
 
 async def fetch_employee_pay(

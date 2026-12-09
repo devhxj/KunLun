@@ -708,7 +708,7 @@ These bindings also determine department visibility on the three-level dashboard
 Business board over the departments tree; facts are pulled from a configured
 MCP data source (see `docs/amoeba-mcp-source.md`). Integer `dept` params drill into a
 department subtree. The `department_ids` in data-scope bindings are integers too.
-Non-admin users see only their bound department subtree. The opt-in `amoeba_edit` permission includes ordinary `amoeba` access, version management, and publication.
+Non-admin users see only their bound department subtree. The opt-in `amoeba_edit` permission includes ordinary `amoeba` access. Design permissions are described below.
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
@@ -731,13 +731,6 @@ Non-admin users see only their bound department subtree. The opt-in `amoeba_edit
 | `GET`/`POST` | `/amoeba/metrics` | admin | metric catalog (create custom metrics) |
 | `PATCH`/`DELETE` | `/amoeba/metrics/{metric_key}` | admin | update/disable/delete (builtin → disable) |
 | `GET`/`PUT` | `/amoeba/bindings` | admin | user↔department data-scope bindings |
-| `GET` | `/amoeba/board-versions/active` | `amoeba` or `amoeba_edit` | published version including TSX source, wrapped as `{version}` with `Cache-Control: private, no-cache` |
-| `PUT` | `/amoeba/board-versions/active` | `amoeba_edit` | publish `{version_id}` or send null as the ID to restore the built-in board |
-| `GET` | `/amoeba/board-versions` | `amoeba_edit` | `{versions, active_id}` with metadata-only version history, including archived versions |
-| `POST` | `/amoeba/board-versions` | `amoeba_edit` | create an unpublished snapshot with `{name, note, source, sdk_version}` |
-| `POST` | `/amoeba/board-versions/maintenance-expert` | `amoeba_edit` | return `{agent_id}` after provisioning and starting the caller's private maintenance expert; use `?start=false` to provision without starting |
-| `GET` | `/amoeba/board-versions/{version_id}` | `amoeba_edit` | read a version with source and its SHA-256 digest |
-| `PATCH` | `/amoeba/board-versions/{version_id}` | `amoeba_edit` | change `name`, `note`, or `archived` and return metadata |
 
 The overview, metric detail, summary and leaf comparison accept an optional `asof=YYYY-MM-DD` to keep drill-downs on the parent reporting date. Omitting it uses the latest actual in the requested scope.
 
@@ -749,37 +742,33 @@ Older snapshots
 without visibility metadata are treated as `all`. The preview is isolated and
 supports inline CSS and SVG. Store the document and charts in one file for offline use.
 
-For versioned dashboards, both active endpoints return `{"version": null}` when
-the built-in board is selected. Creation requires SDK version 1 and nonblank TSX
-source up to 2 MiB (2,097,152 UTF-8 bytes). Version names are at most 80 characters
-and notes at most 500 characters. The server fingerprints the exact source bytes.
-Source is immutable. Publishing an archived version or archiving an active
-version returns HTTP 409 with `AMOEBA_BOARD_ARCHIVED_PUBLISH` or
-`AMOEBA_BOARD_ACTIVE_ARCHIVE`, respectively.
-
 ### V3 dashboard design
 
-The default dashboard entry is `legacy`. To open the independently published V3 dashboard by default, set `"amoeba_design_entry": "design"` in `config.json` or set `OCTOP_AMOEBA_DESIGN_ENTRY=design`, then restart Octop. The environment variable overrides the file. Set the effective value back to `legacy` to restore the previous entry and keep V3 designs intact. Use `?layout=design` or a target link with `?design=<target>` to open V3 while the default is `legacy`.
+The dashboard at `/amoeba` opens the published V3 frame and its visible tabs. Bookmarks with old whole-board version parameters also open V3.
 
 All paths below require dashboard viewing access (`amoeba`). Frame editing additionally requires `amoeba_frame_design`. Tab view and edit grants match accounts, roles or direct department memberships. Edit access includes view access. The `amoeba_tab_manage` permission controls the business tab catalog and grants. Admins have all design capabilities.
 
 | Method | Path | Additional access | Notes |
 |--------|------|-------------------|-------|
-| `GET` | `/amoeba/design/entry` | — | `{entry: "legacy" or "design"}` with `Cache-Control: private, no-store` |
 | `GET` | `/amoeba/design/manifest` | — | Published frame, visible enabled tabs, editable disabled tabs, and the caller's design capabilities |
 | `GET` | `/amoeba/design/catalog` | Tab management | All business tabs with separate view and edit grants, plus account, role and department candidates |
-| `POST` | `/amoeba/design/tabs` | Tab management | `{name}` appends a disabled tab at the end and returns `{id}` |
-| `PATCH` | `/amoeba/design/tabs/{target}` | Tab management | Update `name`, `enabled` or `view_scope` (`all` by default, or `selected`) |
+| `POST` | `/amoeba/design/tabs` | Tab management | Accepts `name` and an optional `icon`, appends a disabled tab with empty version history, and returns `{id}` |
+| `PATCH` | `/amoeba/design/tabs/{target}` | Tab management | Update `name`, `icon`, `enabled` or `view_scope` (`all` by default, or `selected`) |
+| `DELETE` | `/amoeba/design/tabs/{target}` | Tab management | Deletes an empty tab and its grants (HTTP 204). The catalog exposes `can_delete`. A draft by any user or any publication history prevents deletion (HTTP 409). |
 | `PUT` | `/amoeba/design/order` | Tab management | `{ids, expected_ids}` lists every tab once in the desired and previously read order. A stale expected order returns HTTP 409 |
 | `PUT` | `/amoeba/design/tabs/{target}/grants` | Tab management | Replace grants for one `access` level (`view` or `edit`) with `role_ids`, `user_ids` and `department_ids`. Pass the previously read grant set in `expected` to detect concurrent changes (HTTP 409). |
 | `GET` | `/amoeba/design/static-boards/{board_id}/content` | Shared board access | Download a snapshot shared with the caller |
 | `GET` | `/amoeba/design/targets/{target}/versions` | Target editing | `{active_id, versions}` including drafts. Each version has `published` to indicate it has been published at least once |
 | `GET` | `/amoeba/design/targets/{target}/versions/{version_id}` | Target editing | Read a published version or an unpublished draft created by the caller |
+| `GET` | `/amoeba/design/targets/{target}/versions/{version_id}?after_revision={n}` | Target editing | The authorized draft returns HTTP 204 when its revision is still `n`. A publication returns the version even if its revision matches. |
+| `POST` | `/amoeba/design/targets/{target}/versions/{version_id}/edits` | Draft creator with target editing | Apply an atomic batch with `{expected_revision, operation_id, operations}`. Retrying the same operation returns its original result. |
+| `GET` | `/amoeba/design/binding-capabilities` | Dashboard viewing | Read supported dimensions and component capabilities, with reasons for unavailable dimensions. |
+| `POST` | `/amoeba/design/targets/{target}/versions/{version_id}/bindings/{binding_id}/query` | Current view or draft/history editing | Run a declared binding with `{mode, revision, department_id, date_from, date_to, filters}`. `mode` is `published`, `draft` or `history`. Returns scoped MCP actuals, metric metadata, coverage and an empty or unavailable reason. |
 | `POST` | `/amoeba/design/targets/{target}/versions` | Target editing | Create a named draft with `{name, config, base_version_id}` |
 | `PATCH` | `/amoeba/design/targets/{target}/versions/{version_id}` | Draft creator with target editing | Update the same unpublished draft with `{config, expected_config, base_version_id}`. A stale edit returns 409 |
 | `PUT` | `/amoeba/design/targets/{target}/publish` | Target editing | Publish the caller's draft with `{version_id, expected_active_id, expected_config}`. The optional content check prevents publishing another window's changes unseen. Set `rollback: true` to restore a previously published version |
-| `POST` | `/amoeba/design/targets/{target}/expert` | Target editing | Provision or resume the caller's private expert for this target and return `{agent_id}` |
-| `POST` | `/amoeba/design/expert-drafts` | Target editing | Apply the conversation's output to the caller's unpublished draft using `{agent_id, path, draft_id, expected_config}`. Existing callers that omit both optional fields create a new draft |
+| `POST` | `/amoeba/design/targets/{target}/expert` | Target editing | Open the caller's frame designer or shared tab designer and return `{agent_id}` |
+| `POST` | `/amoeba/design/expert-drafts` | Target editing | Apply the conversation's output to the caller's unpublished draft using `{agent_id, path, draft_id, expected_config}`. The frame designer can also create a new frame draft |
 
 Version history includes the target's current and previous publications and the caller's own unpublished drafts. Each business-tab design WebSocket `user_turn` must carry the top-level `design_draft_id`. The server binds the conversation to that draft and checks edit permission, ownership and publication status before dispatching each turn.
 

@@ -25,36 +25,48 @@ describe("resumeHitl", () => {
     removeSession(SESSION);
   });
 
-  it("renders resumed tokens and notifies after the completed stream", async () => {
-    const body = [
-      'event: chunk\ndata: {"type":"token","content":"completed answer"}\n\n',
-      'event: chunk\ndata: {"type":"done"}\n\n',
-    ].join("");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(body, {
-          status: 200,
-          headers: { "Content-Type": "text/event-stream" },
-        }),
-      ),
-    );
-    const onStreamEnd = vi.fn();
+  it.each([undefined, "oil-draft"])(
+    "resumes with the current editor context (%s) and renders the answer",
+    async (draftId) => {
+      const body = [
+        'event: chunk\ndata: {"type":"token","content":"completed answer"}\n\n',
+        'event: chunk\ndata: {"type":"done"}\n\n',
+      ].join("");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(body, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        ),
+      );
+      const onStreamEnd = vi.fn();
 
-    await resumeHitl(
-      SESSION,
-      "agent-1",
-      "thread-1",
-      [{ type: "respond", message: "answer" }],
-      onStreamEnd,
-    );
+      await resumeHitl(
+        SESSION,
+        "agent-1",
+        "thread-1",
+        [{ type: "respond", message: "answer" }],
+        onStreamEnd,
+        false,
+        undefined,
+        undefined,
+        draftId,
+      );
 
-    expect(getSnapshot(SESSION).messages.at(-1)?.content).toBe(
-      "completed answer",
-    );
-    expect(getSnapshot(SESSION).isStreaming).toBe(false);
-    expect(onStreamEnd).toHaveBeenCalledOnce();
-  });
+      const payload = JSON.parse(
+        String(vi.mocked(fetch).mock.lastCall?.[1]?.body),
+      );
+      if (draftId) expect(payload.design_draft_id).toBe(draftId);
+      else expect(payload).not.toHaveProperty("design_draft_id");
+      expect(getSnapshot(SESSION).messages.at(-1)?.content).toBe(
+        "completed answer",
+      );
+      expect(getSnapshot(SESSION).isStreaming).toBe(false);
+      expect(onStreamEnd).toHaveBeenCalledOnce();
+    },
+  );
 
   it("records the session policy on the resolved card", async () => {
     setMessages(SESSION, [

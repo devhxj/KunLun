@@ -49,6 +49,7 @@ _CONTINUATION_META_KEYS = frozenset(
         "mcp_servers",
         "knowledge_base_ids",
         "skills",
+        "design_skill_manifests",
         "model",
         "reasoning_mode",
         "reasoning_effort",

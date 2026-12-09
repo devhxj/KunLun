@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-# Keep in sync with ``UserTurnWsFrame`` in ``octop.api.routers.chat.models``.
+# Forward dashboard composer fields except the private board editor's draft context.
 # tests/unit/bridge/test_peer_turn.py asserts the two stay aligned.
 USER_TURN_WS_KEYS = frozenset(
     {
         "text",
         "session_key",
         "thread_id",
-        "design_draft_id",
         "model",
         "default_model",
         "reasoning_mode",

@@ -23,7 +23,6 @@ import {
 import { useTranslation } from "react-i18next";
 import cx from "classnames";
 import { probeAuthResource, request, requestBlob } from "../../../api/request";
-import type { BoardVersion } from "../../../api/modules/amoebaVersions";
 import {
   amoebaDesignApi,
   type DesignVersion,
@@ -39,8 +38,6 @@ import { getDocKind } from "../../Agent/Workspace/utils/docKind";
 import { isProbablyText } from "../../Agent/Workspace/utils/fileKind";
 import { getMediaKind } from "../../Agent/Workspace/utils/mediaKind";
 import { getModelKind } from "../../Agent/Workspace/utils/modelKind";
-import SubmitBoardVersion from "../../Amoeba/versions/SubmitBoardVersion";
-import { workspaceBoardSourcePath } from "../../Amoeba/versions/workspaceBoardSource";
 import {
   getPreviewKind,
   previewNeedsFillLayout,
@@ -61,7 +58,6 @@ interface FilePanelContentProps {
   filePath: string;
   /** Lift toolbar actions into the shared dock shell (active tab only). */
   onActionsChange?: (actions: ReactNode | null) => void;
-  onBoardVersionCreated?: (version: BoardVersion) => void;
   onDesignDraftCreated?: (draft: DesignVersion) => void;
   boundDesignPath?: string | null;
   onSubmitBoundDesign?: (path: string) => Promise<void>;
@@ -75,7 +71,6 @@ export default function FilePanelContent({
   agentId,
   filePath,
   onActionsChange,
-  onBoardVersionCreated,
   onDesignDraftCreated,
   boundDesignPath,
   onSubmitBoundDesign,
@@ -90,7 +85,6 @@ export default function FilePanelContent({
   const [fileMissing, setFileMissing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submittingBoard, setSubmittingBoard] = useState(false);
-  const [submittingVersion, setSubmittingVersion] = useState(false);
   const [submittingDesign, setSubmittingDesign] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
@@ -106,13 +100,6 @@ export default function FilePanelContent({
     !fileMissing &&
     !fileLoading &&
     !editMode;
-  const showSubmitVersion =
-    userCan(user, "amoeba_edit") &&
-    Boolean(workspaceBoardSourcePath(agentId, resolvedPath)) &&
-    !fileMissing &&
-    !fileLoading &&
-    !editMode &&
-    !saving;
   const designPath = canonicalizeDockFilePath(resolvedPath, agentId);
   const showSubmitDesign =
     /^amdesign-\d+-[\w-]+$/.test(agentId) &&
@@ -176,7 +163,6 @@ export default function FilePanelContent({
     setContent("");
     setFileMissing(false);
     setSubmittingBoard(false);
-    setSubmittingVersion(false);
 
     let cancelled = false;
     setFileLoading(true);
@@ -369,18 +355,6 @@ export default function FilePanelContent({
             </button>
           </Tooltip>
         )}
-        {showSubmitVersion && (
-          <Tooltip title={t("amoeba.versions.submit.action")}>
-            <button
-              type="button"
-              className={styles.fileModalIconBtn}
-              onClick={() => setSubmittingVersion(true)}
-              aria-label={t("amoeba.versions.submit.action")}
-            >
-              <FileUp size={16} strokeWidth={2} />
-            </button>
-          </Tooltip>
-        )}
         {showSubmitDesign && (
           <Tooltip title={t("amoeba.designExpert.submit")}>
             <button
@@ -441,7 +415,6 @@ export default function FilePanelContent({
     fileMissing,
     showEditButton,
     showShareBoard,
-    showSubmitVersion,
     showSubmitDesign,
     submitDesign,
     submittingDesign,
@@ -466,33 +439,6 @@ export default function FilePanelContent({
 
   return (
     <div className={styles.filePanelBody}>
-      {submittingVersion && showSubmitVersion && (
-        <SubmitBoardVersion
-          key={`${agentId}:${resolvedPath}`}
-          agentId={agentId}
-          path={resolvedPath}
-          onClose={() => setSubmittingVersion(false)}
-          onCreated={(version) => {
-            setSubmittingVersion(false);
-            if (onBoardVersionCreated) {
-              onBoardVersionCreated(version);
-            } else {
-              message.success(
-                <>
-                  {t("amoeba.versions.submit.created")}{" "}
-                  <a
-                    href={publicUrl(
-                      `/amoeba?version=${encodeURIComponent(version.id)}`,
-                    )}
-                  >
-                    {t("amoeba.versions.submit.open")}
-                  </a>
-                </>,
-              );
-            }
-          }}
-        />
-      )}
       {submittingBoard && (
         <SharedBoardEditor
           source={{

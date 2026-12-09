@@ -1,4 +1,5 @@
 import { request, requestBlob } from "../request";
+import type { TabContentChapter } from "../../pages/Amoeba/versions/tabContentTypes";
 
 export type TabTemplate =
   | "core"
@@ -15,11 +16,21 @@ export interface FrameConfig {
   headerStyle?: "plain" | "tinted";
 }
 export interface TabConfig {
+  schemaVersion?: 1;
+  chapters?: TabContentChapter[];
+  topNavChapterIds?: string[];
   template: TabTemplate;
   heading: string;
   metrics: string[];
   blocks: string[];
   chartStyle?: "table" | "bars";
+  sections?: MetricSection[];
+}
+export interface MetricSection {
+  title: string;
+  kind: "kpis" | "table" | "trend" | "bars";
+  metrics: string[];
+  width?: "full" | "half";
 }
 export type DesignConfig = FrameConfig | TabConfig;
 export type DesignAccess = "edit" | "view";
@@ -28,14 +39,18 @@ export type DesignViewScope = "all" | "selected";
 export interface DesignTab {
   id: string;
   name: string;
+  icon?: string | null;
   enabled: boolean;
   can_edit: boolean;
   can_view: boolean;
   view_scope: DesignViewScope;
   active_version_id: string | null;
+  active_revision?: number;
+  publication_generation?: number;
   config: TabConfig | null;
 }
 export interface DesignManifest {
+  authorization_scope?: string;
   frame: FrameConfig;
   frame_version_id: string;
   can_design_frame: boolean;
@@ -48,7 +63,11 @@ export interface DesignGrants {
   department_ids: number[];
 }
 export interface DesignCatalog {
-  tabs: (DesignTab & { grants: DesignGrants; view_grants: DesignGrants })[];
+  tabs: (DesignTab & {
+    can_delete: boolean;
+    grants: DesignGrants;
+    view_grants: DesignGrants;
+  })[];
   roles: { id: string; name: string }[];
   users: {
     id: number;
@@ -61,16 +80,20 @@ export interface DesignCatalog {
 }
 export interface DesignVersion {
   published: boolean;
+  revision?: number;
+  base_generation?: number | null;
   id: string;
   target: string;
   name: string;
   config: DesignConfig;
   base_version_id: string | null;
+  base_active_id?: string | null;
   created_at: number;
   created_by: number | null;
 }
 export interface DesignHistory {
   active_id: string | null;
+  publication_generation?: number;
   versions: DesignVersion[];
 }
 const root = "/amoeba/design";
@@ -80,15 +103,23 @@ function json(method: string, body: unknown) {
   return { method, body: JSON.stringify(body) };
 }
 export const amoebaDesignApi = {
-  entry: () => request<{ entry: "legacy" | "design" }>(`${root}/entry`),
   manifest: (signal?: AbortSignal) =>
     request<DesignManifest>(`${root}/manifest`, { signal }),
   catalog: () => request<DesignCatalog>(`${root}/catalog`),
-  createTab: (name: string) =>
-    request<{ id: string }>(`${root}/tabs`, json("POST", { name })),
+  createTab: (name: string, icon?: string) =>
+    request<{ id: string }>(`${root}/tabs`, json("POST", { name, icon })),
+  deleteTab: (id: string) =>
+    request<void>(`${root}/tabs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   updateTab: (
     id: string,
-    patch: { name?: string; enabled?: boolean; view_scope?: DesignViewScope },
+    patch: {
+      name?: string;
+      icon?: string;
+      enabled?: boolean;
+      view_scope?: DesignViewScope;
+    },
   ) =>
     request<void>(
       `${root}/tabs/${encodeURIComponent(id)}`,
@@ -116,15 +147,42 @@ export const amoebaDesignApi = {
     request<DesignVersion>(
       `${targetPath(target)}/versions/${encodeURIComponent(versionId)}`,
     ),
+  changedVersion: (
+    target: string,
+    versionId: string,
+    revision: number,
+    signal: AbortSignal,
+  ) =>
+    request<DesignVersion | undefined>(
+      `${targetPath(target)}/versions/${encodeURIComponent(
+        versionId,
+      )}?after_revision=${revision}`,
+      { signal },
+    ),
+  editFrame: (
+    versionId: string,
+    expected_revision: number,
+    operation_id: string,
+    changes: Partial<FrameConfig>,
+  ) =>
+    request<DesignVersion>(
+      `${targetPath("frame")}/versions/${encodeURIComponent(versionId)}/edits`,
+      json("POST", {
+        expected_revision,
+        operation_id,
+        operations: [{ op: "setFrame", changes }],
+      }),
+    ),
   save: (
     target: string,
     name: string,
     config: DesignConfig,
     base_version_id: string | null,
+    expected_generation?: number,
   ) =>
     request<DesignVersion>(
       `${targetPath(target)}/versions`,
-      json("POST", { name, config, base_version_id }),
+      json("POST", { name, config, base_version_id, expected_generation }),
     ),
   publish: (
     target: string,
@@ -132,6 +190,11 @@ export const amoebaDesignApi = {
     expected_active_id: string | null,
     rollback = false,
     expected_config?: DesignConfig,
+    guard?: {
+      expected_revision: number;
+      expected_generation: number;
+      operation_id: string;
+    },
   ) =>
     request<DesignVersion>(
       `${targetPath(target)}/publish`,
@@ -140,13 +203,13 @@ export const amoebaDesignApi = {
         expected_active_id,
         rollback,
         expected_config,
+        ...guard,
       }),
     ),
   expert: (target: string) =>
-    request<{ agent_id: string; metrics: Record<string, string> }>(
-      `${targetPath(target)}/expert`,
-      { method: "POST" },
-    ),
+    request<{ agent_id: string }>(`${targetPath(target)}/expert`, {
+      method: "POST",
+    }),
   submitExpertDraft: (
     agent_id: string,
     path: string,

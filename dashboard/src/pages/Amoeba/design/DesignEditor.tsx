@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, ColorPicker, Input, Modal, Select } from "antd";
 import {
+  ArrowLeft,
   Eye,
-  EyeOff,
   FilePlus2,
   History,
   RotateCcw,
@@ -26,6 +26,8 @@ import { BoardIconButton } from "../versions/BoardIconButton";
 import KunlunMascot from "../../../components/KunlunMascot";
 import DesignExpertPanel from "./DesignExpertPanel";
 import DesignHistoryDialog from "./DesignHistoryDialog";
+import { rebaseDesignDraft } from "./draftRebase";
+import { createToken } from "./frame/protocol";
 import styles from "./DesignEditor.module.less";
 
 interface Props {
@@ -34,7 +36,9 @@ interface Props {
   onDraftTargetChange?: (draft: DesignVersion) => void;
   target: string;
   name: string;
-  onPreview: (config: DesignConfig | null) => void;
+  onPreview: (config: DesignConfig | null, version?: DesignVersion) => void;
+  rendered?: { versionId: string; revision: number } | null;
+  renderFailure?: { versionId: string; revision: number } | null;
   onPublished: () => void;
   onClose: () => void;
 }
@@ -46,7 +50,16 @@ function defaultConfig(frame: boolean): DesignConfig {
 }
 
 export default function DesignEditor(props: Props) {
-  return <TargetEditor key={props.target} {...props} />;
+  const [params] = useSearchParams();
+  const linkedId =
+    params.get("design") === props.target ? params.get("draft") : null;
+  return (
+    <TargetEditor
+      key={JSON.stringify([props.target, linkedId])}
+      {...props}
+      linkedId={linkedId}
+    />
+  );
 }
 
 function TargetEditor({
@@ -56,14 +69,15 @@ function TargetEditor({
   target,
   name,
   onPreview,
+  rendered,
+  renderFailure,
   onPublished,
   onClose,
-}: Props) {
+  linkedId,
+}: Props & { linkedId: string | null }) {
   const { t } = useTranslation();
   const label = (key: string, options?: Record<string, unknown>) =>
     t("amoeba.designEditor." + key, options ?? {});
-  const [params] = useSearchParams();
-  const linkedId = params.get("design") === target ? params.get("draft") : null;
   const isFrame = target === "frame";
   const [history, setHistory] = useState<DesignHistory | null>(null);
   const [config, setConfig] = useState<DesignConfig>(() =>
@@ -77,19 +91,36 @@ function TargetEditor({
   const [editing, setEditing] = useState<{
     config: FrameConfig;
     name: string;
+    preview: boolean;
+    draft?: DesignVersion;
+    operationId: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [rollbackConflict, setRollbackConflict] = useState(false);
+  const [merge, setMerge] = useState<{
+    original: DesignConfig;
+    local: DesignConfig;
+    published: DesignVersion;
+    history: DesignHistory;
+    choices: Record<string, "local" | "published">;
+  } | null>(null);
   const [missing, setMissing] = useState(false);
   const [retry, setRetry] = useState(0);
   const [confirmation, setConfirmation] = useState<DesignVersion | null>(null);
+  const publishIntent = useRef<{ signature: string; id: string } | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [draftName, setDraftName] = useState<string | null>(null);
   const [draftTarget, setDraftTarget] = useState(target);
   const [creatingError, setCreatingError] = useState<unknown>(null);
   const [workingDraftId, setWorkingDraftId] = useState<string | null>(null);
-  const activeDraft =
-    !isFrame && selected && !selected.published ? selected : null;
+  const activeDraft = selected && !selected.published ? selected : null;
   const activeDraftId = activeDraft?.id;
   const code = parseApiError(error)?.code;
   const status =
@@ -138,40 +169,14 @@ function TargetEditor({
     };
   }, [target, isFrame, linkedId, retry]);
 
+  const formPreview = editing?.preview && !revoked ? editing.config : null;
+  const displayedConfig =
+    formPreview ?? (previewing && !revoked ? config : null);
   useEffect(() => {
-    onPreview(previewing && !revoked ? config : null);
-  }, [config, previewing, revoked, onPreview]);
-
-  useEffect(() => {
-    if (!activeDraftId) return;
-    let live = true;
-    async function checkDraft() {
-      if (!activeDraftId) return;
-      try {
-        const version = await amoebaDesignApi.version(target, activeDraftId);
-        if (live && version.published) {
-          setSelected(null);
-          setConfirmation(null);
-          setPreviewing(false);
-          setWorkingDraftId(null);
-          setVersionName("");
-        }
-      } catch (failure) {
-        if (live && parseApiError(failure)?.code === "FORBIDDEN")
-          setError(failure);
-      }
-    }
-    const changed = (event: StorageEvent) => {
-      if (event.key === "amoeba:design-changed") void checkDraft();
-    };
-    window.addEventListener("focus", checkDraft);
-    window.addEventListener("storage", changed);
-    return () => {
-      live = false;
-      window.removeEventListener("focus", checkDraft);
-      window.removeEventListener("storage", changed);
-    };
-  }, [activeDraftId, target]);
+    if (displayedConfig && selected?.revision !== undefined)
+      onPreview(displayedConfig, selected);
+    else onPreview(displayedConfig);
+  }, [displayedConfig, selected, onPreview]);
 
   function load(version: DesignVersion, activeId = history?.active_id) {
     setConfig(version.config);
@@ -188,8 +193,28 @@ function TargetEditor({
     setEditing((current) => current && { ...current, config: next });
   }
 
-  function applyConfig() {
+  async function applyConfig() {
     if (!editing) return;
+    if (editing.draft && editing.draft.revision !== undefined) {
+      setBusy(true);
+      try {
+        const saved = await amoebaDesignApi.editFrame(
+          editing.draft.id,
+          editing.draft.revision,
+          editing.operationId,
+          editing.config,
+        );
+        openDraft(saved);
+        setEditing(null);
+      } catch (cause) {
+        setError(cause);
+        setEditing(null);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    setPreviewing(true);
     if (editing.config !== config || editing.name !== versionName) {
       setConfig(editing.config);
       setVersionName(editing.name.trim() || name);
@@ -209,12 +234,13 @@ function TargetEditor({
           ],
         },
     );
-    if (draft.published && !isFrame) {
+    if (draft.published) {
       setSelected(null);
       setConfirmation(null);
       setPreviewing(false);
       setVersionName("");
       setWorkingDraftId(null);
+      onPublished();
     } else {
       load(draft);
       setPreviewing(true);
@@ -230,17 +256,24 @@ function TargetEditor({
         target === draftTarget
           ? history
           : await amoebaDesignApi.history(draftTarget);
-      const source = destination.versions.find(
-        (version) => version.id === destination.active_id,
-      );
+      const source =
+        draftTarget === target && selected?.published
+          ? selected
+          : destination.versions.find(
+              (version) => version.id === destination.active_id,
+            );
       const created = await amoebaDesignApi.save(
         draftTarget,
         draftName.trim(),
-        source?.config ?? defaultConfig(false),
-        destination.active_id,
+        source?.config ?? defaultConfig(isFrame),
+        source?.id ?? destination.active_id,
+        ...(destination.publication_generation !== undefined
+          ? [destination.publication_generation]
+          : []),
       );
+      if (!mounted.current) return;
       if (created.target === target) openDraft(created);
-      else onDraftTargetChange?.(created);
+      onDraftTargetChange?.(created);
       setDraftName(null);
     } catch (failure) {
       setCreatingError(failure);
@@ -272,9 +305,14 @@ function TargetEditor({
         versionName.trim(),
         config,
         base,
+        ...(history.publication_generation !== undefined
+          ? [history.publication_generation]
+          : []),
       );
+      if (!mounted.current) return;
       setHistory({ ...history, versions: [saved, ...history.versions] });
       load(saved);
+      onDraftTargetChange?.(saved);
     } catch (failure) {
       setError(failure);
     } finally {
@@ -289,15 +327,48 @@ function TargetEditor({
     setError(null);
     setRollbackConflict(rollback);
     try {
+      const signature = JSON.stringify([
+        target,
+        confirmation.id,
+        confirmation.revision,
+        history.publication_generation,
+        rollback,
+      ]);
+      if (publishIntent.current?.signature !== signature)
+        publishIntent.current = { signature, id: createToken() };
+      const generation = rollback
+        ? history.publication_generation
+        : confirmation.base_generation;
+      const guard =
+        confirmation.revision !== undefined && generation != null
+          ? {
+              expected_revision: confirmation.revision,
+              expected_generation: generation,
+              operation_id: publishIntent.current.id,
+            }
+          : undefined;
+      const publishOptions: [
+        config?: DesignConfig,
+        concurrency?: typeof guard,
+      ] = [];
+      if (guard || (!isFrame && !rollback))
+        publishOptions.push(confirmation.config);
+      if (guard) publishOptions[1] = guard;
       const published = await amoebaDesignApi.publish(
         target,
         confirmation.id,
-        rollback ? history.active_id : confirmation.base_version_id,
+        rollback
+          ? history.active_id
+          : confirmation.base_active_id ?? confirmation.base_version_id,
         rollback,
-        ...(!isFrame && !rollback ? [confirmation.config] : []),
+        ...publishOptions,
       );
       setHistory({
         active_id: published.id,
+        publication_generation:
+          history.publication_generation !== undefined
+            ? history.publication_generation + 1
+            : undefined,
         versions: history.versions.map((version) =>
           version.id === published.id ? published : version,
         ),
@@ -320,20 +391,26 @@ function TargetEditor({
       const latest = await amoebaDesignApi.history(target);
       setHistory(latest);
       if (rebase) {
-        if (isFrame) {
-          setBase(latest.active_id);
-          setSelected(null);
-          setHistoryOpen(false);
-        } else {
-          openDraft(
-            await amoebaDesignApi.save(
-              target,
-              versionName,
-              config,
-              latest.active_id,
-            ),
-          );
-        }
+        const published = latest.versions.find(
+          (v) => v.id === latest.active_id,
+        );
+        const baselineId = selected?.base_active_id ?? base;
+        const original =
+          latest.versions.find((v) => v.id === baselineId)?.config ??
+          history?.versions.find((v) => v.id === baselineId)?.config;
+        if (!published || !original) throw new Error(label("baselineMissing"));
+        const local =
+          latest.versions.find((v) => v.id === activeDraftId)?.config ?? config;
+        const result = rebaseDesignDraft(original, local, published.config);
+        if (result.conflicts.length) {
+          setMerge({
+            original,
+            local,
+            published,
+            history: latest,
+            choices: {},
+          });
+        } else await saveMerged(result.config, latest);
       }
       setError(null);
     } catch (failure) {
@@ -342,18 +419,65 @@ function TargetEditor({
       setBusy(false);
     }
   }
+  async function saveMerged(merged: DesignConfig, latest: DesignHistory) {
+    const saved = await amoebaDesignApi.save(
+      target,
+      versionName,
+      merged,
+      latest.active_id,
+      ...(latest.publication_generation === undefined
+        ? []
+        : [latest.publication_generation]),
+    );
+    if (!mounted.current) return;
+    setMerge(null);
+    openDraft(saved);
+    onDraftTargetChange?.(saved);
+  }
+  const mergeResult =
+    merge &&
+    rebaseDesignDraft(
+      merge.original,
+      merge.local,
+      merge.published.config,
+      merge.choices,
+    );
 
   const frame = editing?.config;
+  const mergeFields =
+    merge && mergeResult
+      ? new Map(
+          [
+            ...rebaseDesignDraft(
+              merge.original,
+              merge.local,
+              merge.published.config,
+            ).conflicts,
+            ...mergeResult.conflicts,
+          ].map((item) => [item.path, item]),
+        )
+      : null;
   const unsaved = !selected && Boolean(versionName.trim());
   const pendingVersion =
     selected && selected.id !== history?.active_id ? selected : null;
   const draftWorking = Boolean(
     activeDraft && workingDraftId === activeDraft.id,
   );
+  const previewReady =
+    isFrame ||
+    rendered === undefined ||
+    selected?.revision === undefined ||
+    (rendered?.versionId === selected.id &&
+      rendered.revision === selected.revision);
+  const previewFailed =
+    renderFailure &&
+    renderFailure.versionId === selected?.id &&
+    renderFailure.revision === selected.revision;
 
   return (
     <aside
       className={styles.editor}
+      data-frame-preview={Boolean(formPreview)}
       aria-label={label(isFrame ? "frame" : "tab")}
     >
       <header className={styles.header}>
@@ -375,6 +499,18 @@ function TargetEditor({
               {activeDraft.name}
             </span>
           )}
+          {activeDraft?.revision !== undefined && !isFrame && (
+            <span className={styles.caption} role="status">
+              {label(
+                previewFailed
+                  ? "revisionFailed"
+                  : previewReady
+                  ? "revisionRendered"
+                  : "revisionSaved",
+                { revision: activeDraft.revision },
+              )}
+            </span>
+          )}
         </div>
         <div
           className={styles.toolbar}
@@ -384,53 +520,55 @@ function TargetEditor({
           {targetActions}
           {history && !revoked && (
             <>
-              {!isFrame && (
-                <Button
-                  type={activeDraft ? "default" : "primary"}
-                  disabled={busy || draftWorking}
-                  icon={<FilePlus2 size={15} />}
-                  onClick={() => {
-                    setCreatingError(null);
-                    setDraftTarget(target);
-                    setDraftName("");
-                  }}
-                >
-                  {label("newDraft")}
-                </Button>
-              )}
+              <Button
+                type={activeDraft ? "default" : "primary"}
+                title={label("newDraftTitle")}
+                disabled={busy || draftWorking}
+                icon={<FilePlus2 size={15} />}
+                onClick={() => {
+                  setCreatingError(null);
+                  setDraftTarget(target);
+                  setDraftName("");
+                }}
+              >
+                {label("newDraft")}
+              </Button>
               {isFrame && "title" in config && (
                 <Button
                   icon={<Settings2 size={15} />}
-                  disabled={busy}
-                  onClick={() => setEditing({ config, name: versionName })}
+                  disabled={busy || draftWorking}
+                  onClick={() =>
+                    setEditing({
+                      config,
+                      name: versionName,
+                      preview: false,
+                      draft: activeDraft ?? undefined,
+                      operationId: createToken(),
+                    })
+                  }
                 >
                   {label("viewConfig")}
                 </Button>
               )}
-              {isFrame && (unsaved || pendingVersion) && (
-                <Button
-                  icon={previewing ? <EyeOff size={15} /> : <Eye size={15} />}
-                  aria-pressed={previewing}
-                  onClick={() => setPreviewing(!previewing)}
-                >
-                  {label(previewing ? "stopPreview" : "preview")}
-                </Button>
-              )}
               <Button
                 icon={<History size={15} />}
+                title={label("history")}
+                aria-label={label("history")}
                 disabled={busy || draftWorking}
                 onClick={() => setHistoryOpen(true)}
               >
-                {label("history")}
+                {label("short.history")}
               </Button>
               {isFrame && unsaved && (
                 <Button
                   type="primary"
                   icon={<Save size={15} />}
+                  title={label("save")}
+                  aria-label={label("save")}
                   disabled={busy || conflict}
                   onClick={() => void save()}
                 >
-                  {label("save")}
+                  {label("short.save")}
                 </Button>
               )}
               {pendingVersion && (
@@ -443,7 +581,12 @@ function TargetEditor({
                       <Send size={15} />
                     )
                   }
-                  disabled={busy || conflict || draftWorking}
+                  disabled={
+                    busy ||
+                    conflict ||
+                    draftWorking ||
+                    (!pendingVersion.published && !previewReady)
+                  }
                   onClick={() => setConfirmation(pendingVersion)}
                 >
                   {label(pendingVersion.published ? "rollback" : "publish")}
@@ -484,20 +627,25 @@ function TargetEditor({
           </div>
         )}
         {!history && error == null && <p role="status">{label("loading")}</p>}
-        {history && !revoked && !isFrame && !activeDraft && (
+        {history && !revoked && !activeDraft && (
           <div className={styles.locked} role="status">
             <KunlunMascot width={88} height={88} />
             <strong>{label("locked")}</strong>
             <span>{label("lockedHint")}</span>
           </div>
         )}
-        {history && !revoked && (isFrame || activeDraft) && (
+        {history && !revoked && activeDraft && (
           <DesignExpertPanel
-            key={activeDraft?.id ?? target}
+            key={activeDraft.id}
             target={target}
-            name={name}
-            draftId={activeDraft?.id}
-            reference={{ config, base_version_id: base }}
+            draftId={activeDraft.id}
+            revision={activeDraft.revision ?? 0}
+            onAccessError={(cause) => {
+              setPreviewing(false);
+              setSelected(null);
+              setConfirmation(null);
+              setError(cause);
+            }}
             onDraftBusyChange={(value) => {
               if (activeDraft)
                 setWorkingDraftId((current) =>
@@ -509,18 +657,21 @@ function TargetEditor({
                 );
             }}
             onDraftCreated={(draft) => {
-              if (
-                draft.target === target &&
-                (isFrame || draft.id === activeDraft?.id)
-              )
-                openDraft(draft);
+              if (draft.target !== target || draft.id !== activeDraftId) return;
+              if (draft.published) openDraft(draft);
+              else {
+                setSelected(draft);
+                setConfig(draft.config);
+                setPreviewing(true);
+                setConfirmation(null);
+              }
             }}
           />
         )}
       </div>
       <Modal
         title={label("newDraftTitle")}
-        open={draftName !== null && !isFrame && !revoked}
+        open={draftName !== null && !revoked}
         onCancel={() => {
           if (!busy) setDraftName(null);
         }}
@@ -533,7 +684,7 @@ function TargetEditor({
         maskClosable={!busy}
         destroyOnHidden
       >
-        {editableTabs && editableTabs.length > 1 && (
+        {!isFrame && editableTabs && editableTabs.length > 1 && (
           <label className={styles.draftName}>
             {label("chooseDraftTab")}
             <Select
@@ -589,26 +740,100 @@ function TargetEditor({
           else {
             load(version, latest.active_id);
             setPreviewing(version.id !== latest.active_id);
+            onDraftTargetChange?.(version);
           }
         }}
       />
+      {merge && mergeResult && (
+        <Modal
+          title={label("resolveConflicts")}
+          open={!revoked}
+          confirmLoading={busy}
+          onCancel={() => {
+            if (!busy) setMerge(null);
+          }}
+          okText={label("create")}
+          cancelText={label("cancel")}
+          okButtonProps={{ disabled: mergeResult.conflicts.length > 0 }}
+          onOk={async () => {
+            if (mergeResult.conflicts.length) return;
+            setBusy(true);
+            try {
+              await saveMerged(mergeResult.config, merge.history);
+            } catch (cause) {
+              setMerge(null);
+              setError(cause);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <p>{label("resolveHint")}</p>
+          {Array.from(mergeFields?.values() ?? []).map((item) => (
+            <label key={item.path} className={styles.draftName}>
+              {item.path}
+              <Select
+                value={merge.choices[item.path]}
+                aria-label={item.path}
+                placeholder={label("chooseValue")}
+                options={(["local", "published"] as const).map((side) => ({
+                  value: side,
+                  label: label(
+                    side === "local" ? "useDraftValue" : "usePublishedValue",
+                    { value: JSON.stringify(item[side]) ?? label("removed") },
+                  ),
+                }))}
+                onChange={(side: "local" | "published") =>
+                  setMerge({
+                    ...merge,
+                    choices: { ...merge.choices, [item.path]: side },
+                  })
+                }
+              />
+            </label>
+          ))}
+        </Modal>
+      )}
       <Modal
-        title={label("viewConfig")}
+        title={label(formPreview ? "preview" : "viewConfig")}
         open={Boolean(editing) && !revoked}
+        mask={!formPreview}
+        maskClosable={!formPreview}
+        wrapClassName={formPreview ? styles.previewWrap : undefined}
+        width={formPreview ? "fit-content" : undefined}
         onCancel={() => setEditing(null)}
-        onOk={applyConfig}
+        onOk={() => void applyConfig()}
+        confirmLoading={busy}
         styles={{ body: { maxHeight: "60dvh", overflowY: "auto" } }}
         okText={label("apply")}
         cancelText={label("cancel")}
+        footer={(_, { OkBtn, CancelBtn }) => (
+          <>
+            <CancelBtn />
+            <Button
+              icon={formPreview ? <ArrowLeft size={15} /> : <Eye size={15} />}
+              onClick={() =>
+                setEditing(
+                  (current) =>
+                    current && { ...current, preview: !current.preview },
+                )
+              }
+            >
+              {formPreview ? t("common.back") : label("preview")}
+            </Button>
+            <OkBtn />
+          </>
+        )}
         destroyOnHidden
       >
-        {editing && (
+        {editing && !formPreview && (
           <fieldset disabled={busy} className={styles.form}>
             <label>
               {label("versionName")}
               <Input
                 aria-label={label("versionName")}
                 value={editing.name}
+                disabled={Boolean(editing.draft)}
                 maxLength={100}
                 placeholder={label("versionPlaceholder")}
                 onChange={(event) => {
@@ -688,6 +913,9 @@ function TargetEditor({
         cancelText={label("cancel")}
         confirmLoading={busy}
         cancelButtonProps={{ disabled: busy }}
+        okButtonProps={{
+          disabled: draftWorking || (!confirmation?.published && !previewReady),
+        }}
         closable={!busy}
         keyboard={!busy}
         maskClosable={false}

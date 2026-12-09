@@ -186,6 +186,7 @@ def remove_agent_host_dirs(
     *,
     paths: PathLayout,
     agent_id: str,
+    retired_workspace_dirs: set[Path] | None = None,
 ) -> None:
     """Delete every host directory returned by :func:`agent_host_data_dirs`."""
     import logging
@@ -193,11 +194,15 @@ def remove_agent_host_dirs(
 
     log = logging.getLogger(__name__)
     for directory in agent_host_data_dirs(cfg, paths=paths, agent_id=agent_id):
+        if retired_workspace_dirs is not None and directory not in retired_workspace_dirs:
+            continue
         if not directory.exists():
             continue
         try:
             shutil.rmtree(directory)
         except OSError:
+            if retired_workspace_dirs is not None:
+                raise
             log.exception("failed to remove agent directory %s", directory)
 
 

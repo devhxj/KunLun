@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from octop_gateway.models import (
 from octop.api.common.agent import require_agent_row
 from octop.api.common.validators import validate_chat_mcp_servers, validate_chat_skills
 from octop.api.routers.chat.models import ChatTurnBody
+from octop.infra.agents.settings.profile import id_list_from_row
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.media.attachment_hints import (
     inbound_attachments_from_parts,
@@ -34,6 +35,7 @@ from octop.infra.gateway.process.message_keys import (
 from octop.infra.gateway.process.usage_record import extract_usage_from_chunk
 from octop.infra.gateway.threads import ThreadRegistry, thread_visible_to
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.skills.package_mounts import skill_package_manifest_path
 
 __all__ = [
     "COMPOSER_CTX_KEY",
@@ -57,6 +59,7 @@ class PreparedDashboardTurn:
     inbound_content: list[ContentPart]
     composer_context: dict[str, Any] | None
     inbound_attachments: list[dict[str, str]]
+    design_skill_manifests: dict[str, str] = field(default_factory=dict)
 
 
 async def resolve_thread_id(
@@ -263,17 +266,27 @@ async def prepare_dashboard_turn(
     row = require_agent_row(agent_id, user=user, as_user=None, server=server)
     default_model = (row.default_model or "").strip() or None
 
-    from octop.infra.agents.experts.amoeba_design import design_expert_target  # noqa: PLC0415
+    from octop.infra.agents.experts.amoeba_design import (  # noqa: PLC0415
+        TAB_EXPERT_TARGET,
+        design_expert_target,
+        design_skill_for_target,
+    )
 
     design_target = design_expert_target(row)
     design_expert = design_target is not None
-    tab_design = design_target is not None and design_target != "frame"
-    if tab_design and not turn.design_draft_id:
-        raise OctopError(ErrorCode.AMOEBA_DESIGN_INVALID, "tab expert requires a design draft")
+    tab_design = design_target == TAB_EXPERT_TARGET
+    if design_expert and not tab_design and design_target != "frame":
+        raise OctopError(ErrorCode.FORBIDDEN, "legacy tab conversations are read-only")
+    if design_expert and (not turn.design_draft_id or not turn.thread_id):
+        raise OctopError(
+            ErrorCode.AMOEBA_DESIGN_INVALID,
+            "design expert requires a design draft and conversation",
+        )
     mcp_servers: list[str] | None
     skills: list[str] | None
     if design_expert:
-        mcp_servers, skills = [], []
+        design_skill = design_skill_for_target(design_target)
+        mcp_servers, skills = [], [design_skill] if design_skill else []
     else:
         mcp_servers = await validate_chat_mcp_servers(
             server, user_id=user.id, names=turn.mcp_servers
@@ -319,7 +332,8 @@ async def prepare_dashboard_turn(
         thread_id=turn.thread_id,
         session_key=turn.session_key,
     )
-    if design_target is not None and tab_design and turn.design_draft_id:
+    design_skill_manifests: dict[str, str] = {}
+    if design_expert and turn.design_draft_id:
         from octop.infra.amoeba.design import AmoebaDesign  # noqa: PLC0415
 
         thread = thread_registry.get_thread(thread_id)
@@ -329,15 +343,29 @@ async def prepare_dashboard_turn(
             or thread.user_id != user.id
             or thread.channel_type != ThreadRegistry.CHANNEL_DASHBOARD
         ):
-            raise OctopError(ErrorCode.FORBIDDEN, "tab expert conversation is private")
-        await asyncio.get_running_loop().run_in_executor(
-            None,
+            raise OctopError(ErrorCode.FORBIDDEN, "design expert conversation is private")
+        await asyncio.to_thread(
             AmoebaDesign(server.services).bind_expert_thread,
-            design_target,
             turn.design_draft_id,
             thread_id,
             user,
+            expected_target=design_target,
         )
+        package_ids = set(id_list_from_row(row, "skill_package_ids"))
+        if package_ids and skills is not None:
+            for summary in await server.app_runtime.agent_registry.list_skill_summaries(agent_id):
+                slug = summary.get("slug")
+                package_id = summary.get("package_id")
+                if (
+                    summary.get("kind") == "package"
+                    and package_id in package_ids
+                    and summary.get("enabled") is True
+                    and isinstance(slug, str)
+                    and slug
+                    and slug not in skills
+                ):
+                    skills.append(slug)
+                    design_skill_manifests[slug] = skill_package_manifest_path(package_id, slug)
     model_ref = (turn.default_model or "").strip() or None
     if (
         model_ref is not None
@@ -376,6 +404,17 @@ async def prepare_dashboard_turn(
     )
     inbound_content = content_parts_from_dashboard_turn(turn)
     inbound_attachments = inbound_attachments_from_parts(inbound_content)
+    if tab_design:
+        html_paths = [
+            item["workspace_path"]
+            for item in inbound_attachments
+            if item["workspace_path"].startswith("inbound/")
+            and Path(item["workspace_path"]).suffix.lower() in {".html", ".htm"}
+        ]
+        if html_paths:
+            await asyncio.to_thread(
+                thread_registry.append_artifacts, thread_id, html_paths, agent_id=agent_id
+            )
     return PreparedDashboardTurn(
         thread_id=thread_id,
         session_key=session_key,
@@ -385,6 +424,7 @@ async def prepare_dashboard_turn(
         inbound_content=inbound_content,
         composer_context=composer_ctx,
         inbound_attachments=inbound_attachments,
+        design_skill_manifests=design_skill_manifests,
     )
 
 
@@ -411,6 +451,8 @@ def build_dashboard_inbound(
         metadata["knowledge_base_ids"] = list(turn.knowledge_base_ids)
     if prepared.skills is not None:
         metadata["skills"] = prepared.skills
+    if prepared.design_skill_manifests:
+        metadata["design_skill_manifests"] = prepared.design_skill_manifests
     if prepared.model_ref:
         metadata["model"] = prepared.model_ref
     if turn.reasoning_mode is not None:

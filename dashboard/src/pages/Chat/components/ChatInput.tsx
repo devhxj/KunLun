@@ -101,6 +101,9 @@ interface ChatInputProps {
   disabled?: boolean;
   /** Pre-fill the input with this text on mount (e.g. navigated from another page). */
   initialText?: string;
+  inputPlaceholder?: string;
+  allowGlobalAttachmentPrefill?: boolean;
+  newThreadDraftKey?: string;
   /** Called when the composer is cleared after a successful send/queue. */
   onComposerCleared?: () => void;
   availableModels?: ResolvedModel[];
@@ -175,6 +178,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       holdSend = false,
       isTeam = false,
       disabled,
+      inputPlaceholder,
+      allowGlobalAttachmentPrefill = true,
+      newThreadDraftKey,
       initialText = "",
       onComposerCleared,
       availableModels,
@@ -241,8 +247,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       !isPwaDisplay() &&
       (isMobile || needsComposerVisualViewportFix());
     useKeepInVisualViewport(shellRef, keepComposerInView);
+    const draftStorageThreadId = threadId ?? newThreadDraftKey;
     const [text, setText] = useState(
-      () => initialText || readInputDraft(agentId, threadId),
+      () => initialText || readInputDraft(agentId, draftStorageThreadId),
     );
     const [polishing, setPolishing] = useState(false);
     // Track whether the user has manually edited the text after a prefill.
@@ -366,7 +373,8 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     // Only fires when initialText actually changes AND the user hasn't started
     // editing yet (prevents overwriting mid-edit content).
     const prevInitialTextRef = useRef(initialText);
-    const prevComposerKeyRef = useRef(`${agentId ?? ""}:${threadId ?? ""}`);
+    const composerKey = `${agentId ?? ""}:${draftStorageThreadId ?? ""}`;
+    const prevComposerKeyRef = useRef(composerKey);
     useEffect(() => {
       if (
         ignoreInitialTextRef.current !== null &&
@@ -401,23 +409,33 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     // Restore per-thread draft when switching conversations or remounting.
     useEffect(() => {
-      const composerKey = `${agentId ?? ""}:${threadId ?? ""}`;
       if (composerKey === prevComposerKeyRef.current) return;
       prevComposerKeyRef.current = composerKey;
       userHasEditedRef.current = false;
       ignoreInitialTextRef.current = null;
       prevInitialTextRef.current = "";
-      setText(readInputDraft(agentId, threadId));
-      const pendingAttachments = consumePendingPrefillAttachments();
+      setText(readInputDraft(agentId, draftStorageThreadId));
+      const pendingAttachments = allowGlobalAttachmentPrefill
+        ? consumePendingPrefillAttachments()
+        : [];
       if (pendingAttachments.length > 0) {
         restoreAttachments(pendingAttachments);
       } else {
         clearAttachments();
       }
-    }, [agentId, threadId, initialText, clearAttachments, restoreAttachments]);
+    }, [
+      agentId,
+      draftStorageThreadId,
+      composerKey,
+      initialText,
+      clearAttachments,
+      restoreAttachments,
+      allowGlobalAttachmentPrefill,
+    ]);
 
     useEffect(() => {
       return onSteerRestore((event) => {
+        if (newThreadDraftKey) return;
         if (threadId && event.sessionId && event.sessionId !== threadId) {
           return;
         }
@@ -469,16 +487,25 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         }
         apply();
       });
-    }, [threadId, text, attachments, t, antMessage, modal, restoreAttachments]);
+    }, [
+      threadId,
+      text,
+      attachments,
+      t,
+      antMessage,
+      modal,
+      restoreAttachments,
+      newThreadDraftKey,
+    ]);
 
     // Persist draft while typing so leaving /chat and returning keeps content.
     useEffect(() => {
       if (!agentId) return;
       const timer = window.setTimeout(() => {
-        writeInputDraft(agentId, threadId, text);
+        writeInputDraft(agentId, draftStorageThreadId, text);
       }, 250);
       return () => window.clearTimeout(timer);
-    }, [text, agentId, threadId]);
+    }, [text, agentId, draftStorageThreadId]);
     const submitRef = useRef<() => void>(() => {});
 
     const MIN_TEXTAREA_HEIGHT = isMobile ? 42 : 78;
@@ -596,7 +623,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const resetComposerAfterSubmit = useCallback(
       (prevHeight: number, submittedText: string) => {
         setText("");
-        writeInputDraft(agentId, threadId, "");
+        writeInputDraft(agentId, draftStorageThreadId, "");
         clearAttachments();
         userHasEditedRef.current = false;
         // Parent may re-pass the same prefill as initialText on the next render
@@ -618,7 +645,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       },
       [
         agentId,
-        threadId,
+        draftStorageThreadId,
         clearAttachments,
         MIN_TEXTAREA_HEIGHT,
         initialText,
@@ -932,7 +959,8 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                       "chat.steer.placeholder",
                       "Keep typing to queue a mid-turn steer…",
                     )
-                  : t("chatWelcome.inputPlaceholder", "Message 昆仑...")
+                  : inputPlaceholder ??
+                    t("chatWelcome.inputPlaceholder", "Message 昆仑...")
               }
               rows={1}
               disabled={disabled}

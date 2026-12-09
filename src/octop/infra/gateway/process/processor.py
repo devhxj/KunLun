@@ -1956,6 +1956,10 @@ class GlobalProcessor:
             request["mcp_servers"] = mcp_servers
         if "skills" in meta:
             request["skills"] = meta["skills"]
+        if design_skill_manifests := meta.get("design_skill_manifests"):
+            request.setdefault("configurable", {})["design_skill_manifests"] = (
+                design_skill_manifests
+            )
         self._apply_turn_hitl_policy(thread_id, meta)
         request = self._stamp_turn_conversation_mode(
             request,

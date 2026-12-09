@@ -944,6 +944,7 @@ export function useChat(
   agentId: string | null = null,
   isTeamRoom = false,
   emptySessionKey = "__empty__",
+  designDraftId?: string,
 ) {
   const stableSessionId = sessionId || emptySessionKey;
   const currentUser = useCurrentUser();
@@ -1474,9 +1475,10 @@ export function useChat(
         dismissed,
         hitlPolicy,
         pendingId,
+        designDraftId,
       );
     },
-    [agentId, stableSessionId, emptySessionKey, refreshHistory],
+    [agentId, stableSessionId, emptySessionKey, refreshHistory, designDraftId],
   );
 
   return {

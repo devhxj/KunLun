@@ -54,6 +54,7 @@ import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import type { PublishedExpert } from "../../../api/modules/publishedExperts";
 import PublishTemplateButton from "./PublishTemplateButton";
 import AgentMoreActions from "./AgentMoreActions";
+import { designExpertPath } from "../../../utils/designExpertPath";
 
 const TRANSIENT = new Set(["starting", "stopping"]);
 
@@ -261,10 +262,15 @@ export const AgentCard = memo(function AgentCard({
     }
   }, [agent.agent_id, agent.name, t]);
 
+  const designPath = designExpertPath(agent.template_name);
   const handleOpenChat = useCallback(() => {
+    if (designPath) {
+      navigate(designPath);
+      return;
+    }
     setActiveAgent(agent.agent_id);
     navigate(`/chat/${agent.agent_id}`);
-  }, [agent.agent_id, setActiveAgent, navigate]);
+  }, [agent.agent_id, designPath, setActiveAgent, navigate]);
 
   const copyAgentId = useCallback(async () => {
     const ok = await copyText(agent.agent_id);
@@ -493,13 +499,15 @@ export const AgentCard = memo(function AgentCard({
             </button>
           </div>
           <div className={styles.agentCard2FooterRight}>
-            {chatReady ? (
+            {chatReady || designPath ? (
               <button
                 type="button"
                 className={styles.agentCard2ChatBtn}
                 onClick={handleOpenChat}
               >
-                {t("experts.chips.startChat", "开始对话")}
+                {designPath
+                  ? t("amoeba.designHost.editBoard")
+                  : t("experts.chips.startChat", "开始对话")}
               </button>
             ) : canManage &&
               (localState === "failed" ||

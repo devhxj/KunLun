@@ -1,12 +1,17 @@
-import { act, render, waitFor, screen } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesignConfig } from "../../../api/modules/amoebaDesign";
+import type { ChatAttachment } from "../../Chat/hooks/sseHelpers";
+import { useChatSend } from "../../Chat/hooks/useChatSend";
 import DesignExpertPanel from "./DesignExpertPanel";
 
 const mocks = vi.hoisted(() => ({
   expert: vi.fn(),
   getVersion: vi.fn(),
+  changed: vi.fn(),
   list: vi.fn(),
+  history: vi.fn(),
   listDirectory: vi.fn(),
   mkdir: vi.fn(),
   read: vi.fn(),
@@ -18,11 +23,12 @@ vi.mock("../../../api/modules/amoebaDesign", () => ({
   amoebaDesignApi: {
     expert: mocks.expert,
     version: mocks.getVersion,
+    changedVersion: mocks.changed,
     submitExpertDraft: mocks.submit,
   },
 }));
 vi.mock("../../../api/modules/octopThreads", () => ({
-  octopThreadsApi: { list: mocks.list },
+  octopThreadsApi: { list: mocks.list, history: mocks.history },
 }));
 vi.mock("../../../api/modules/workspace", () => ({
   workspaceApi: {
@@ -37,9 +43,25 @@ vi.mock("../../Chat", () => ({
     return null;
   },
 }));
+vi.mock("../../Chat/hooks/chatStore", () => ({}));
+vi.mock("../../Chat/hooks/useSessions", () => ({
+  isPendingThread: () => false,
+  syncSessionHitlPolicy: vi.fn(),
+}));
+vi.mock("react-i18next", async () => {
+  const { createInstance } = await import("i18next");
+  const { default: en } = await import("../../../locales/en.json");
+  const i18n = createInstance();
+  await i18n.init({
+    lng: "en",
+    resources: { en: { translation: en } },
+  });
+  return { useTranslation: () => ({ t: i18n.t, i18n }) };
+});
 
 type Chat = {
   threadId: string | null;
+  welcomeSuffix?: string;
   onThreadChange: (id: string) => void;
   prepareSend: (thread: string, text: string) => Promise<string>;
   onTurnFinished: (
@@ -47,13 +69,13 @@ type Chat = {
     completed: boolean,
     rejected?: boolean,
   ) => void;
-  boundDesignPath?: string | null;
+  onDesignEdited: () => void;
   onSubmitBoundDesign?: (path: string) => Promise<void>;
 };
 const chat = (): Chat => mocks.chat.mock.lastCall?.[0];
-const agentId = "amdesign-17-finance";
+const agentId = "amdesign-17-tabs";
 const threadId = "thr_draft";
-const path = "design-drafts/thr_draft/draft.json";
+
 const config: DesignConfig = {
   template: "finance",
   heading: "Finance",
@@ -65,16 +87,11 @@ const saved = {
   target: "finance",
   config: { ...config, heading: "Updated" },
 };
-const thread = (id: string, owned = true) => ({
-  thread_id: id,
-  owned,
-  channel_type: "dashboard",
-  is_active: true,
-});
 const props = {
   target: "finance",
   name: "Finance",
-  reference: { base_version_id: "v3-finance", config },
+  revision: 1,
+  onAccessError: vi.fn(),
   draftId: "current",
   onDraftCreated: vi.fn(),
   onDraftBusyChange: vi.fn(),
@@ -97,10 +114,18 @@ beforeEach(() => {
     base_version_id: "v3-finance",
   });
   mocks.list.mockResolvedValue([
-    thread("older"),
-    thread(threadId),
-    thread("foreign", false),
+    {
+      thread_id: "another-tabs-active-thread",
+      owned: true,
+      channel_type: "dashboard",
+      is_active: true,
+    },
   ]);
+  mocks.history.mockImplementation(async (_agent: string, id: string) => ({
+    thread_id: id,
+    messages: [],
+  }));
+  mocks.changed.mockReset().mockResolvedValue(undefined);
   mocks.listDirectory.mockResolvedValue([]);
   mocks.mkdir.mockResolvedValue({});
   mocks.read.mockResolvedValue({ content: "previous output" });
@@ -118,6 +143,74 @@ async function start() {
 }
 
 describe("draft-bound design expert", () => {
+  it("places the tab design instructions in the chat welcome area only", async () => {
+    const panel = render(<DesignExpertPanel {...props} />);
+    await waitFor(() => expect(chat()?.welcomeSuffix).toContain("top menu"));
+    expect(panel.queryByText(chat().welcomeSuffix!)).toBeNull();
+
+    panel.rerender(<DesignExpertPanel {...props} target="frame" />);
+    await waitFor(() => expect(chat()?.welcomeSuffix).toBeUndefined());
+  });
+
+  it("sends an HTML demo with the live metric layout contract for the saved draft", async () => {
+    mocks.expert.mockResolvedValue({
+      agent_id: agentId,
+      metrics: { local_metric_key: "Local metric label" },
+    });
+    storage.set(
+      `octop:amoeba:design-thread:${agentId}:${props.draftId}`,
+      threadId,
+    );
+    render(<DesignExpertPanel {...props} />);
+    await waitFor(() => expect(chat()).toBeDefined());
+    await waitFor(() => expect(chat()?.threadId).toBe(threadId));
+    const prompt = "Use the attached design for gasoline sales.";
+    const attachment: ChatAttachment = {
+      kind: "file",
+      filename: "demo.html",
+      mediaType: "text/html",
+      url: "/api/uploads/demo.html",
+      workspacePath: "inbound/demo.html",
+    };
+    const sendMessage = vi.fn();
+    const { result } = renderHook(
+      () =>
+        useChatSend({
+          embedded: {
+            onThreadChange: vi.fn(),
+            prepareSend: chat().prepareSend,
+            onSendError: vi.fn(),
+            onPreparing: vi.fn(),
+            designDraftId: props.draftId,
+          },
+          activeThreadId: threadId,
+          resolvedAgentId: agentId,
+          selectedModel: null,
+          selectedConnectors: [],
+          selectedKnowledgeBaseIds: [],
+          reasoningMode: "auto",
+          reasoningEffort: null,
+          sendMessage,
+          createSession: vi.fn(),
+          t: ((key: string) => key) as never,
+        }),
+      { wrapper: MemoryRouter },
+    );
+
+    act(() => result.current.handleSend(prompt, [attachment]));
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    const [content, , sentAgent, sentAttachments, sentThread] =
+      sendMessage.mock.calls[0];
+    expect(content).toBe(prompt);
+    expect([sentAgent, sentAttachments, sentThread]).toEqual([
+      agentId,
+      [attachment],
+      threadId,
+    ]);
+    expect(sendMessage.mock.calls[0].at(-1)).toBe(props.draftId);
+  });
+
   it("reports a published draft and rejects sending before preparing workspace output", async () => {
     const published = { ...saved, published: true };
     mocks.getVersion.mockResolvedValue(published);
@@ -134,7 +227,7 @@ describe("draft-bound design expert", () => {
     expect(mocks.mkdir).not.toHaveBeenCalled();
     expect(props.onDraftBusyChange).not.toHaveBeenCalled();
   });
-  it("restores only the owned thread pinned to the same draft, including after remount", async () => {
+  it("restores a pinned thread directly and skips another draft's active thread", async () => {
     storage.set("octop:amoeba:design-thread:" + agentId, "older");
     storage.set(
       "octop:amoeba:design-thread:" + agentId + ":foreign-draft",
@@ -146,109 +239,50 @@ describe("draft-bound design expert", () => {
     first.unmount();
     render(<DesignExpertPanel {...props} />);
     await waitFor(() => expect(chat()?.threadId).toBe(threadId));
+    expect(mocks.history).toHaveBeenCalledExactlyOnceWith(agentId, threadId, {
+      limit: 1,
+    });
     const another = render(
-      <DesignExpertPanel {...props} draftId="foreign-draft" />,
+      <DesignExpertPanel {...props} target="oil" draftId="new-draft" />,
     );
     await waitFor(() => expect(chat()?.threadId).toBe(null));
     another.unmount();
+    expect(mocks.list).not.toHaveBeenCalled();
   });
 
-  it("applies changed output once to the bound draft after its own turn finishes", async () => {
+  it("displays a committed revision before the turn ends and ignores late revisions", async () => {
     await start();
-    mocks.read.mockResolvedValue({ content: "changed output" });
-    await act(async () => chat().onTurnFinished("older", true));
-    expect(mocks.submit).not.toHaveBeenCalled();
-    await act(async () => {
-      chat().onTurnFinished(threadId, true);
-      chat().onTurnFinished(threadId, true);
+    mocks.changed.mockResolvedValueOnce({
+      ...saved,
+      revision: 3,
+      published: false,
     });
-    expect(mocks.submit).toHaveBeenCalledExactlyOnceWith(agentId, path, {
-      draft_id: "current",
-      expected_config: config,
+    act(() => chat().onDesignEdited());
+    await waitFor(() => expect(props.onDraftCreated).toHaveBeenCalledTimes(1));
+    expect(props.onDraftBusyChange.mock.lastCall).toEqual([true]);
+    mocks.changed.mockResolvedValueOnce({
+      ...saved,
+      revision: 2,
+      published: false,
     });
-    expect(props.onDraftCreated).toHaveBeenCalledExactlyOnceWith(saved);
-    expect(props.onDraftBusyChange.mock.calls).toEqual([[true], [false]]);
-  });
-
-  it("leaves a prior output untouched when the turn generates no change", async () => {
-    await start();
-    await act(async () => chat().onTurnFinished(threadId, false));
-    expect(mocks.submit).not.toHaveBeenCalled();
-    expect(props.onDraftCreated).not.toHaveBeenCalled();
-    await waitFor(() =>
-      expect(props.onDraftBusyChange.mock.calls).toEqual([[true], [false]]),
-    );
-  });
-
-  it("offers a changed file from an interrupted turn for review without auto applying it", async () => {
-    await start();
-    mocks.read.mockResolvedValue({ content: "partial output" });
-    await act(async () => chat().onTurnFinished(threadId, false));
-    await waitFor(() => expect(chat().boundDesignPath).toBe(path));
-    expect(mocks.submit).not.toHaveBeenCalled();
-    expect(props.onDraftBusyChange.mock.calls).toEqual([[true]]);
-  });
-
-  it("releases the publish lock without examining another running turn's file when send was rejected", async () => {
-    await start();
-    mocks.read.mockResolvedValue({ content: "different concurrent output" });
-    await act(async () => chat().onTurnFinished(threadId, false, true));
-    expect(mocks.read).toHaveBeenCalledTimes(1);
-    expect(mocks.submit).not.toHaveBeenCalled();
-    expect(props.onDraftBusyChange.mock.calls).toEqual([[true], [false]]);
-  });
-
-  it("recovers pending output after remount for manual application with its original comparison config", async () => {
-    const first = render(<DesignExpertPanel {...props} />);
-    await waitFor(() => expect(chat()?.threadId).toBe(null));
-    await act(async () => {
-      await chat().prepareSend(threadId, "Update the heading");
-    });
-    act(() => chat().onThreadChange(threadId));
-    expect(chat().threadId).toBe(threadId);
-    first.unmount();
-    mocks.read.mockResolvedValue({ content: "changed output" });
-    render(
-      <DesignExpertPanel
-        {...props}
-        reference={{
-          ...props.reference,
-          config: { ...config, heading: "Concurrent edit" },
-        }}
-      />,
-    );
-    await waitFor(() => expect(chat().boundDesignPath).toBe(path));
-    expect(mocks.submit).not.toHaveBeenCalled();
-    await act(async () => {
-      await chat().onSubmitBoundDesign?.(path);
-    });
-    expect(props.onDraftCreated).toHaveBeenCalledWith(saved);
-    expect(mocks.submit).toHaveBeenCalledExactlyOnceWith(agentId, path, {
-      draft_id: "current",
-      expected_config: config,
-    });
-  });
-
-  it("holds publication on conflict and gives the matching dock file the same CAS request", async () => {
-    await start();
-    mocks.read.mockResolvedValue({ content: "changed output" });
-    mocks.submit.mockRejectedValueOnce(new Error("Version conflict"));
     await act(async () => chat().onTurnFinished(threadId, true));
-    expect(await screen.findByRole("alert")).toBeVisible();
-    expect(props.onDraftBusyChange.mock.calls).toEqual([[true]]);
-    expect(chat().boundDesignPath).toBe(path);
-    await act(async () => {
-      await chat().onSubmitBoundDesign?.("design-drafts/older/draft.json");
-    });
-    expect(mocks.submit).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await chat().onSubmitBoundDesign?.(path);
-    });
-    expect(mocks.submit.mock.calls).toEqual([
-      [agentId, path, { draft_id: "current", expected_config: config }],
-      [agentId, path, { draft_id: "current", expected_config: config }],
-    ]);
-    expect(props.onDraftCreated).toHaveBeenCalledExactlyOnceWith(saved);
-    expect(props.onDraftBusyChange.mock.calls).toEqual([[true], [false]]);
+    expect(props.onDraftCreated).toHaveBeenCalledTimes(1);
+    expect(props.onDraftBusyChange.mock.lastCall).toEqual([false]);
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+  it("releases a rejected turn without writing a workspace file", async () => {
+    await start();
+    await act(async () => chat().onTurnFinished(threadId, false, true));
+    expect(props.onDraftBusyChange.mock.lastCall).toEqual([false]);
+    expect(mocks.mkdir).not.toHaveBeenCalled();
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+  it("drops the editor when the conditional revision read is forbidden", async () => {
+    await start();
+    mocks.changed.mockRejectedValueOnce(
+      new Error('403 {"error":{"code":"FORBIDDEN"}}'),
+    );
+    act(() => chat().onDesignEdited());
+    await waitFor(() => expect(props.onAccessError).toHaveBeenCalledTimes(1));
   });
 });

@@ -1,6 +1,6 @@
 # 阿米巴三级看板：版本机制技术方案
 
-状态：按评审后的方案实施。使用同源加载器的部署需满足 §8 的信任前提和 CSP 条件。
+此文记录已经下线的整板版本方案。当前三级看板的框架和页签独立发布，见 [V3 调整计划](amoeba-board-v3-design-plan.md)。
 关联：`docs/amoeba-mcp-source.md`（数据源）、`dashboard/src/pages/Amoeba/`（现有看板）。
 
 ## 1. 目标

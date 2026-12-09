@@ -13,7 +13,12 @@ from fastapi.responses import JSONResponse, Response
 from octop.api.common.agent import agent_is_shared, require_agent_row
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.api.deps import current_user, get_server
-from octop.api.routers.chat.models import ForkThreadBody, RebindSessionBody, RenameThreadBody
+from octop.api.routers.chat.models import (
+    ForkThreadBody,
+    HitlResumeBody,
+    RebindSessionBody,
+    RenameThreadBody,
+)
 from octop.api.routers.chat.serialize import (
     HISTORY_DEFAULT_LIMIT,
     _backfill_thread_projection,
@@ -21,11 +26,13 @@ from octop.api.routers.chat.serialize import (
     _load_projected_thread_messages,
 )
 from octop.i18n import error_message
+from octop.infra.agents.experts.amoeba_design import TAB_EXPERT_TARGET, design_expert_target
 from octop.infra.agents.security.hitl_session import parse_hitl_session_policy
 from octop.infra.agents.threads.artifact import thread_artifacts_payload
 from octop.infra.agents.threads.context_breakdown import SEGMENT_KEYS, compute_context_breakdown
 from octop.infra.agents.threads.fork import fork_dashboard_thread
 from octop.infra.agents.workspace.dir import agent_facing_workspace_dir_from_config
+from octop.infra.amoeba.design import AmoebaDesign
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.hitl.coordinator import pending_hitl_payload
 from octop.infra.gateway.threads import ThreadRegistry, thread_row_has_messages, thread_visible_to
@@ -201,13 +208,14 @@ def _require_thread(
     as_user: int | None,
     *,
     write: bool = False,
+    resume: HitlResumeBody | None = None,
 ) -> Any:
     """Load a thread the caller may open.
 
     ``write`` is the owner's management actions (rename, delete, fork, contribute).
     A contributed thread stays readable and continuable by anyone who can open the expert.
     """
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    agent = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     row = server.app_runtime.gateway.thread_registry.get_thread(thread_id)
     if row is None or row.agent_id != agent_id:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"thread {thread_id!r} not found")
@@ -217,6 +225,19 @@ def _require_thread(
             raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
     elif not thread_visible_to(row, effective_uid):
         raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
+    target = design_expert_target(agent)
+    if target is not None and resume is not None:
+        if target not in {"frame", TAB_EXPERT_TARGET}:
+            raise OctopError(ErrorCode.FORBIDDEN, "legacy tab conversations are read-only")
+        if not resume.design_draft_id:
+            raise OctopError(ErrorCode.AMOEBA_DESIGN_INVALID, "design expert requires a draft")
+        if row.user_id != user.id or row.channel_type != ThreadRegistry.CHANNEL_DASHBOARD:
+            raise OctopError(ErrorCode.FORBIDDEN, "design expert conversation is private")
+        AmoebaDesign(server.services).require_bound_expert_draft(
+            thread_id, user, expected_id=resume.design_draft_id, expected_target=target
+        )
+    elif target in {"frame", TAB_EXPERT_TARGET}:
+        AmoebaDesign(server.services).require_expert_history(thread_id, user)
     return row
 
 
@@ -233,12 +254,24 @@ async def list_threads(
     ``turn_active`` is true while a turn is still streaming; ``awaiting_user``
     is true when the thread is paused on a HITL approval or question.
     """
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    agent = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     thread_registry = server.app_runtime.gateway.thread_registry
     effective_uid = as_user if as_user is not None else user.id
     rows = thread_registry.list_visible_threads(
         agent_id=agent_id, user_id=effective_uid, limit=limit
     )
+    if design_expert_target(agent) in {"frame", TAB_EXPERT_TARGET}:
+        design = AmoebaDesign(server.services)
+        allowed = []
+        for row in rows:
+            try:
+                design.require_expert_history(row.thread_id, user)
+            except OctopError as exc:
+                if exc.code not in {ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND}:
+                    raise
+            else:
+                allowed.append(row)
+        rows = allowed
     bound = thread_registry.get_bound_thread_id(
         ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=effective_uid)
     )
@@ -380,7 +413,10 @@ async def create_thread(
     ``rebind=false`` inserts a thread without moving the agent's current
     dashboard session, so an embedded panel can keep its own conversation.
     """
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    agent = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    design_target = design_expert_target(agent)
+    if design_target not in (None, "frame", TAB_EXPERT_TARGET):
+        raise OctopError(ErrorCode.FORBIDDEN, "legacy tab conversations are read-only")
     effective_uid = as_user if as_user is not None else user.id
     sk = ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=effective_uid)
     registry = server.app_runtime.gateway.thread_registry
@@ -617,6 +653,9 @@ async def fork_thread(
             "message_id or assistant_turns_from_end is required",
         )
     row = _require_thread(server, agent_id, thread_id, user, as_user, write=True)
+    agent = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    if design_expert_target(agent) not in (None, "frame"):
+        raise OctopError(ErrorCode.FORBIDDEN, "tab design conversations cannot be forked")
     effective_uid = as_user if as_user is not None else user.id
     harness = server.app_runtime.agent_registry.get_agent(agent_id)
     return await fork_dashboard_thread(

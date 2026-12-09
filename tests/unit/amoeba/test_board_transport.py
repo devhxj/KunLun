@@ -77,3 +77,28 @@ async def test_board_transport_preserves_rows_and_selects_advertised_tool(
         "source_name": "hub_ai",
         "budgets": [],
     }
+
+
+@pytest.mark.parametrize("has_catalog", [True, False], ids=["catalog", "optional"])
+async def test_source_metric_catalog_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, has_catalog: bool
+) -> None:
+    server = amoeba_pg_server.build_server("unused", "test-token", 8765)
+    if not has_catalog:
+        server.remove_tool("amoeba_metrics_catalog")
+    app = server.streamable_http_app()
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        source.httpx,
+        "AsyncClient",
+        lambda **kw: client(transport=httpx.ASGITransport(app=app), **kw),
+    )
+    async with server.session_manager.run():
+        metrics = await source.fetch_metric_catalog("http://127.0.0.1:8765/mcp", "test-token")
+    if has_catalog:
+        assert metrics is not None and {"gas", "die"} <= metrics.keys() and "cng" not in metrics
+        assert metrics["gas"]["metric_key"] == "gas"
+        assert metrics["gas"]["name"] and metrics["gas"]["definition"]
+        assert metrics["gas"]["unit"] == "吨"
+    else:
+        assert metrics is None

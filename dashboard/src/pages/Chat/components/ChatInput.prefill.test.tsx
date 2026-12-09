@@ -2,6 +2,11 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { createRef } from "react";
 
+const attachmentPrefill = vi.hoisted(() => ({
+  consume: vi.fn(() => [] as unknown[]),
+  restore: vi.fn(),
+}));
+
 vi.mock("../../../hooks/useIsMobile", () => ({
   useIsMobile: () => false,
 }));
@@ -45,7 +50,7 @@ vi.mock("../hooks/useChatAttachments", () => ({
     handleFileChange: vi.fn(),
     removeAttachment: vi.fn(),
     clearAttachments: vi.fn(),
-    restoreAttachments: vi.fn(),
+    restoreAttachments: attachmentPrefill.restore,
     handlePaste: vi.fn(),
     handleDragEnter: vi.fn(),
     handleDragLeave: vi.fn(),
@@ -55,10 +60,13 @@ vi.mock("../hooks/useChatAttachments", () => ({
 }));
 
 vi.mock("../hooks/chatStore", () => ({
-  consumePendingPrefillAttachments: () => [],
+  consumePendingPrefillAttachments: attachmentPrefill.consume,
   onSteerRestore: () => () => undefined,
-  readInputDraft: (agentId: string) =>
-    agentId === "agent-2" ? "target expert draft" : "",
+  readInputDraft: (agentId: string, draftKey?: string) => {
+    if (agentId === "shared-tab-expert" && draftKey === "__board_draft__:first")
+      return "first tab draft";
+    return agentId === "agent-2" ? "target expert draft" : "";
+  },
   writeInputDraft: vi.fn(),
 }));
 
@@ -135,9 +143,73 @@ import ChatInput, { type ChatInputHandle } from "./ChatInput";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  attachmentPrefill.consume.mockReturnValue([]);
 });
 
 describe("ChatInput prefill clear-on-send", () => {
+  it("isolates unsent input for drafts that share a tab expert before either has a thread", () => {
+    const props = {
+      onSend: vi.fn(),
+      onCancel: vi.fn(),
+      onNewChat: vi.fn(),
+      isStreaming: false,
+      agentId: "shared-tab-expert",
+      allowGlobalAttachmentPrefill: false,
+    };
+    const { rerender } = render(
+      <ChatInput {...props} newThreadDraftKey="__board_draft__:first" />,
+    );
+    expect(screen.getByRole("textbox")).toHaveValue("first tab draft");
+    rerender(
+      <ChatInput {...props} newThreadDraftKey="__board_draft__:second" />,
+    );
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    rerender(
+      <ChatInput {...props} newThreadDraftKey="__board_draft__:first" />,
+    );
+    expect(screen.getByRole("textbox")).toHaveValue("first tab draft");
+  });
+
+  it("isolates embedded chat from globally prefilled attachments", () => {
+    const file = {
+      kind: "file",
+      filename: "metrics.md",
+      url: "/api/uploads/metrics.md",
+    };
+    attachmentPrefill.consume.mockReturnValue([file]);
+    const props = {
+      onSend: vi.fn(),
+      onCancel: vi.fn(),
+      onNewChat: vi.fn(),
+      isStreaming: false,
+    };
+    const embedded = render(
+      <ChatInput
+        {...props}
+        agentId="embedded-agent"
+        allowGlobalAttachmentPrefill={false}
+      />,
+    );
+    embedded.rerender(
+      <ChatInput
+        {...props}
+        agentId="embedded-agent"
+        threadId="embedded-thread"
+        allowGlobalAttachmentPrefill={false}
+      />,
+    );
+    expect(attachmentPrefill.consume).not.toHaveBeenCalled();
+    expect(attachmentPrefill.restore).not.toHaveBeenCalled();
+    embedded.unmount();
+
+    const main = render(<ChatInput {...props} agentId="main-agent" />);
+    main.rerender(
+      <ChatInput {...props} agentId="main-agent" threadId="main-thread" />,
+    );
+    expect(attachmentPrefill.consume).toHaveBeenCalledOnce();
+    expect(attachmentPrefill.restore).toHaveBeenCalledExactlyOnceWith([file]);
+  });
+
   it("does not restore stale initialText after send (skill-card prefill path)", async () => {
     // Mirrors welcome skill/quick-card flow:
     // 1) setPrefillText fills the composer imperatively while parent initialText

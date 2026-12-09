@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -235,7 +236,9 @@ async def resume_hitl(
     """Resume a paused human-in-the-loop tool approval and stream subsequent chunks."""
     from octop.api.routers.chat.history import _require_thread  # noqa: PLC0415
 
-    thread_row = _require_thread(server, agent_id, body.thread_id, user, None)
+    thread_row = await asyncio.to_thread(
+        _require_thread, server, agent_id, body.thread_id, user, None, resume=body
+    )
     processor = server.app_runtime.gateway.processor
     hitl_coordinator = processor.hitl_coordinator
     requested_id = (body.pending_id or "").strip()

@@ -78,6 +78,10 @@ export default defineConfig(({ mode }) => {
       // exhaust available RAM when there is no swap space.
       rollupOptions: {
         maxParallelFileOps: 3,
+        input: {
+          index: path.resolve(__dirname, "index.html"),
+          "amoeba-frame": path.resolve(__dirname, "amoeba-frame.html"),
+        },
         output: {
           entryFileNames: "assets/index.[hash].js",
           chunkFileNames: "assets/[name].[hash].js",
@@ -151,6 +155,24 @@ export default defineConfig(({ mode }) => {
       MOBILE: false,
     },
     plugins: [
+      {
+        name: "amoeba-frame-development-modules",
+        configureServer(server) {
+          server.middlewares.use((request, response, next) => {
+            if (
+              request.headers.origin === "null" &&
+              /^(?:\/src\/|\/node_modules\/|\/@vite\/|\/@react-refresh(?:\?|$)|\/@id\/)/.test(
+                (request.url ?? "").startsWith(viteBase)
+                  ? "/" + (request.url ?? "").slice(viteBase.length)
+                  : request.url ?? "",
+              )
+            ) {
+              response.setHeader("Access-Control-Allow-Origin", "null");
+            }
+            next();
+          });
+        },
+      },
       monacoSameOrigin(__dirname),
       suppressViteDisconnectReload(),
       react(),

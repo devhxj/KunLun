@@ -1,7 +1,12 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams, useLocation } from "react-router-dom";
+import {
+  Navigate,
+  useNavigate,
+  useParams,
+  useLocation,
+} from "react-router-dom";
 import {
   PanelLeftOpen,
   GraduationCap,
@@ -87,6 +92,7 @@ import {
   isSharedExpertViewer,
 } from "../../utils/sharedExpert";
 import { isRemoteShadowAgent } from "../../utils/remoteExpert";
+import { designExpertPath } from "../../utils/designExpertPath";
 import { isTeamAgent, teamMemberChatOption } from "../../utils/teamAgent";
 import ChatDockPanels from "./components/ChatDockPanels";
 import type { ChatDockAddTabHandlers } from "./components/ChatDockPanel";
@@ -127,7 +133,12 @@ import {
 import styles from "./index.module.less";
 
 export default function ChatPage() {
-  return <ChatPageInner />;
+  const { agentId } = useParams<{ agentId?: string }>();
+  const { agents, loading } = useAgent();
+  const agent = agents.find((item) => item.agent_id === agentId);
+  if (agentId && !agent && loading) return null;
+  const designPath = designExpertPath(agent?.template_name ?? null);
+  return designPath ? <Navigate replace to={designPath} /> : <ChatPageInner />;
 }
 
 interface BoardEmbeddedChatProps {
@@ -136,12 +147,14 @@ interface BoardEmbeddedChatProps {
   onThreadChange: (id: string | null) => void;
   prepareSend?: (threadId: string, text: string) => Promise<string>;
   designDraftId?: string;
+  onDesignEdited?: () => void;
+  inputPlaceholder?: string;
+  welcomeSuffix?: string;
   onTurnFinished?: (
     threadId: string,
     completed: boolean,
     rejected?: boolean,
   ) => void;
-  onBoardVersionSubmitted?: (id: string, path?: string) => void;
   onDesignDraftCreated?: (draft: DesignVersion) => void;
   boundDesignPath?: string | null;
   onSubmitBoundDesign?: (path: string) => Promise<void>;
@@ -172,6 +185,9 @@ function ChatPageInner({
   const isEmbedded = Boolean(embedded);
   const scopedDesign = Boolean(embedded?.onDesignDraftCreated);
   const boundDesign = Boolean(embedded?.designDraftId);
+  const designDraftKey = embedded?.designDraftId
+    ? `__board_draft__:${embedded.designDraftId}`
+    : undefined;
   usePluginToolUis({
     agentId: routeAgentId ?? null,
     threadId: threadId ?? null,
@@ -257,7 +273,18 @@ function ChatPageInner({
     refresh: refreshAgents,
     loading: agentsLoading,
   } = useAgent();
-  const resolvedAgentId = routeAgentId || activeAgentId;
+  const ordinaryChatAgents = useMemo(
+    () => agents.filter((agent) => !designExpertPath(agent.template_name)),
+    [agents],
+  );
+  const selectedAgent = agents.find(
+    (agent) => agent.agent_id === activeAgentId,
+  );
+  const resolvedAgentId =
+    routeAgentId ||
+    (selectedAgent && designExpertPath(selectedAgent.template_name)
+      ? ordinaryChatAgents[0]?.agent_id
+      : activeAgentId);
   const hitlEnabled = useHitlEnabled(resolvedAgentId);
   const activeAgent = useMemo(
     () => agents.find((a) => a.agent_id === resolvedAgentId) ?? null,
@@ -294,7 +321,8 @@ function ChatPageInner({
     ? t("chat.agentProfile.openTeam")
     : t("chat.agentProfile.open");
   const ProfileIcon = isTeamChat ? Users : GraduationCap;
-  const noAgents = !agentsLoading && agents.length === 0;
+  const noAgents =
+    !agentsLoading && (isEmbedded ? agents : ordinaryChatAgents).length === 0;
 
   // Sidebar only lists "enabled" experts (harness running). Stopped / failed
   // experts are hidden so the nav stays focused on agents that can actually
@@ -311,7 +339,7 @@ function ChatPageInner({
    * agents that can chat, so it needs this to tell "you have no experts" apart
    * from "none of yours are running" before offering the create-expert nudge.
    */
-  const unreadyExperts = Math.max(0, agents.length - sidebarAgents.length);
+  const unreadyExperts = ordinaryChatAgents.length - sidebarAgents.length;
 
   const {
     status: memoryMaint,
@@ -384,6 +412,7 @@ function ChatPageInner({
   }, [resolvedAgentId]);
 
   const onBoardTurnFinished = embedded?.onTurnFinished;
+  const onDesignEdited = embedded?.onDesignEdited;
   // Weak stream resume may skip intermediate tokens — hint once after rebind.
   useEffect(() => {
     return chatStore.onStreamEvent((event) => {
@@ -417,10 +446,15 @@ function ChatPageInner({
       if (event.sessionId !== key || !resolvedAgentId || key === "__empty__") {
         return;
       }
+      if (
+        event.toolName.endsWith("amoeba_design_apply_edits") ||
+        event.toolName.endsWith("amoeba_design_undo_edit")
+      )
+        onDesignEdited?.();
       if (!isFileToolName(event.toolName)) return;
       void fetchAndSyncSessionArtifacts(resolvedAgentId, key);
     });
-  }, [activeThreadId, resolvedAgentId]);
+  }, [activeThreadId, resolvedAgentId, onDesignEdited]);
 
   const {
     messages,
@@ -450,7 +484,8 @@ function ChatPageInner({
     activeThreadId,
     resolvedAgentId,
     isTeamChat,
-    isEmbedded ? "__board_empty__" : undefined,
+    designDraftKey ?? (isEmbedded ? "__board_empty__" : undefined),
+    embedded?.designDraftId,
   );
 
   const hasPendingHitlPause = useMemo(
@@ -810,7 +845,14 @@ function ChatPageInner({
   }, [agents, activeAgent?.bridge, activeAgent?.bridge_connection_id]);
   const teamExpertOptions = useMemo(() => {
     if (!isTeamChat) return chatAgentOptionsPickable;
-    const ids = new Set(activeAgent?.member_ids ?? []);
+    const designIds = new Set(
+      agents
+        .filter((agent) => designExpertPath(agent.template_name))
+        .map((agent) => agent.agent_id),
+    );
+    const ids = new Set(
+      (activeAgent?.member_ids ?? []).filter((id) => !designIds.has(id)),
+    );
     const listed = chatAgentOptions.filter((item) => ids.has(item.agent_id));
     const seen = new Set(listed.map((item) => item.agent_id));
     const extras = (activeAgent?.members ?? [])
@@ -823,6 +865,7 @@ function ChatPageInner({
     isTeamChat,
     activeAgent?.member_ids,
     activeAgent?.members,
+    agents,
     chatAgentOptions,
     chatAgentOptionsPickable,
   ]);
@@ -865,8 +908,8 @@ function ChatPageInner({
     resolvedAgentId,
     activeThreadId,
     selectedModel,
-    selectedConnectors,
-    selectedKnowledgeBaseIds,
+    selectedConnectors: scopedDesign ? [] : selectedConnectors,
+    selectedKnowledgeBaseIds: scopedDesign ? [] : selectedKnowledgeBaseIds,
     reasoningMode,
     reasoningEffort,
     conversationMode,
@@ -1807,7 +1850,7 @@ function ChatPageInner({
               ) : showWelcome ? (
                 <WelcomeScreen
                   agentName={activeAgent?.name ?? null}
-                  welcomeSuffix={welcomeSuffix}
+                  welcomeSuffix={embedded?.welcomeSuffix ?? welcomeSuffix}
                   quickCards={isEmbedded ? [] : expertQuickCards}
                   onPromptClick={handlePromptClick}
                   hideMascot={isStreaming || liveSpeakers.length > 0}
@@ -2126,6 +2169,9 @@ function ChatPageInner({
             ) : null}
             <ChatInput
               ref={chatInputRef}
+              inputPlaceholder={embedded?.inputPlaceholder}
+              allowGlobalAttachmentPrefill={!isEmbedded}
+              newThreadDraftKey={designDraftKey}
               leading={
                 activeAgent?.bridge && resolvedAgentId ? (
                   <LocalExecutionBar
@@ -2244,7 +2290,6 @@ function ChatPageInner({
             onClose={handleDockClose}
             onResizeStart={dockHandleResizeStart}
             addTab={dockAddTab}
-            onBoardVersionSubmitted={embedded?.onBoardVersionSubmitted}
             onDesignDraftCreated={embedded?.onDesignDraftCreated}
             boundDesignPath={embedded?.boundDesignPath}
             onSubmitBoundDesign={embedded?.onSubmitBoundDesign}

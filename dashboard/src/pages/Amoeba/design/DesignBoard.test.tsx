@@ -24,9 +24,6 @@ vi.mock("ahooks", async (original) => ({
 vi.mock("../BoardPeriod", () => ({
   BoardPeriodProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("../versions/BoardHost", () => ({
-  default: () => <h1>Legacy board</h1>,
-}));
 vi.mock("../versions/BoardV3", () => ({
   default: ({ design }: { design: V3BoardDesign }) => {
     const tab = design.tabs.find((row) => row.id === design.tabId);
@@ -35,6 +32,13 @@ vi.mock("../versions/BoardV3", () => ({
         <h1>{design.frame?.title}</h1>
         <output aria-label="page">
           {tab?.name} {tab?.config?.heading}
+        </output>
+        <output aria-label="binding version">
+          {[
+            tab?.versionMode ?? "published",
+            tab?.versionId,
+            tab?.revision,
+          ].join(":")}
         </output>
         {design.tabs
           .filter((row) => row.enabled)
@@ -56,7 +60,7 @@ vi.mock("./DesignEditor", () => ({
     onDraftTargetChange,
   }: {
     name: string;
-    onPreview: (config: TabConfig) => void;
+    onPreview: (config: TabConfig, version?: DesignVersion) => void;
     targetActions?: ReactNode;
     editableTabs?: { id: string; name: string; enabled: boolean }[];
     onDraftTargetChange?: (draft: DesignVersion) => void;
@@ -98,6 +102,29 @@ vi.mock("./DesignEditor", () => ({
         }
       >
         {name} preview
+      </button>
+      <button
+        onClick={() => {
+          const config: TabConfig = {
+            template: "finance",
+            heading: "Historical preview",
+            metrics: [],
+            blocks: ["trend"],
+          };
+          onPreview(config, {
+            id: "prior-finance",
+            target: "finance",
+            name: "Prior",
+            published: true,
+            config,
+            revision: 4,
+            base_version_id: null,
+            created_at: 0,
+            created_by: null,
+          });
+        }}
+      >
+        Historical version
       </button>
     </>
   ),
@@ -150,7 +177,6 @@ function setup(path: string) {
 }
 beforeEach(() => {
   vi.restoreAllMocks();
-  vi.spyOn(amoebaDesignApi, "entry").mockResolvedValue({ entry: "design" });
   vi.spyOn(amoebaDesignApi, "manifest").mockResolvedValue({
     frame,
     frame_version_id: "v3-frame",
@@ -162,15 +188,89 @@ beforeEach(() => {
     ],
   });
 });
-it("opens the configured entry and keeps a legacy version link on the legacy host", async () => {
-  vi.mocked(amoebaDesignApi.entry).mockResolvedValueOnce({ entry: "legacy" });
-  const view = setup("/amoeba");
-  expect(await screen.findByText("Legacy board")).toBeInTheDocument();
-  view.unmount();
-  setup("/amoeba?version=old-v3");
-  expect(await screen.findByText("Legacy board")).toBeInTheDocument();
-  expect(amoebaDesignApi.entry).toHaveBeenCalledTimes(1);
-  expect(amoebaDesignApi.manifest).not.toHaveBeenCalled();
+
+it("queries the active revision as published and a prior publication in history mode", async () => {
+  const manifest = await amoebaDesignApi.manifest();
+  vi.mocked(amoebaDesignApi.manifest).mockResolvedValue({
+    ...manifest,
+    tabs: manifest.tabs.map((tab) =>
+      tab.id === "finance" ? { ...tab, active_revision: 9 } : tab,
+    ),
+  });
+  setup("/amoeba?design=finance");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Historical version" }),
+  );
+  expect(screen.getByLabelText("binding version")).toHaveTextContent(
+    "history:prior-finance:4",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+  fireEvent.click(screen.getByRole("button", { name: "Finance" }));
+  expect(screen.getByLabelText("binding version")).toHaveTextContent(
+    "published:v3-finance:9",
+  );
+});
+
+it.each(["", "?version=old-v3", "?legacy=1", "?layout=design"])(
+  "renders the V3 board for the default path and legacy query %s",
+  async (query) => {
+    setup("/amoeba" + query);
+    expect(await screen.findByRole("heading", { name: "V3" })).toBeVisible();
+    expect(screen.getByLabelText("page")).toHaveTextContent(
+      "Overview Published",
+    );
+  },
+);
+
+it("lets the tab design expert choose an editable board before opening the workspace", async () => {
+  const manifest = await amoebaDesignApi.manifest();
+  vi.mocked(amoebaDesignApi.manifest).mockResolvedValue({
+    ...manifest,
+    tabs: [...manifest.tabs, tab("oil", "Oil", true, true)],
+  });
+  setup("/amoeba?edit=tabs");
+
+  const picker = await screen.findByRole(
+    "dialog",
+    { name: "amoeba.designHost.chooseBoard" },
+    { timeout: 5000 },
+  );
+  expect(within(picker).queryByRole("button", { name: "Overview" })).toBeNull();
+  expect(
+    screen.queryByRole("complementary", { name: "amoeba.designHost.designer" }),
+  ).toBeNull();
+  expect(within(picker).getByRole("button", { name: "Finance" })).toBeEnabled();
+  fireEvent.click(within(picker).getByRole("button", { name: "Oil" }));
+  expect(
+    await screen.findByRole(
+      "button",
+      { name: "Oil preview" },
+      { timeout: 5000 },
+    ),
+  ).toBeEnabled();
+  expect(screen.getByLabelText("url")).toHaveTextContent("design=oil");
+  expect(screen.getByLabelText("url")).not.toHaveTextContent("edit=tabs");
+});
+
+it("keeps the tab design workspace closed when there are no editable boards", async () => {
+  const manifest = await amoebaDesignApi.manifest();
+  vi.mocked(amoebaDesignApi.manifest).mockResolvedValue({
+    ...manifest,
+    tabs: [tab("core", "Overview", true, false)],
+  });
+  setup("/amoeba?edit=tabs");
+
+  const picker = await screen.findByRole(
+    "dialog",
+    { name: "amoeba.designHost.chooseBoard" },
+    { timeout: 5000 },
+  );
+  expect(within(picker).getByRole("alert")).toHaveTextContent(
+    "amoeba.designHost.denied",
+  );
+  expect(
+    screen.queryByRole("complementary", { name: "amoeba.designHost.designer" }),
+  ).toBeNull();
 });
 
 it.each(["frame", "finance"])(

@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from octop.infra.amoeba import source
+from octop.infra.amoeba.builtin_metrics import ensure_missing_metrics
 from octop.infra.amoeba.settings_store import AmoebaSourceSettingsStore
+from octop.infra.errors import ErrorCode, OctopError
 from tests.support.auth import TEST_PASSWORD, bearer, login
 
 OVERVIEW = "/api/amoeba/overview"
@@ -418,6 +420,306 @@ async def test_overview_latest_reported_date_uses_scoped_finite_actuals(env, mon
     assert fetch.await_count == 2
 
 
+async def test_mcp_overview_ignores_boolean_budgets_and_malformed_rows(env, monkeypatch) -> None:
+    client, server, admin = env
+    ids, _ = await _seed_tree(server, monkeypatch)
+    station = f"S{ids['st1']}"
+    data = {
+        "rows": [{"unit_key": station, "date": "2020-11-10", "metric_key": "gas", "value": 5}],
+        "budgets": [{"unit_key": station, "period": "2020-11", "metric_key": "gas", "value": True}],
+    }
+    monkeypatch.setattr(source, "fetch_board_data", AsyncMock(return_value=data))
+    params = {"dept": ids["st1"], "dim": "m", "asof": "2020-11-10"}
+    response = await client.get(OVERVIEW, headers=admin, params=params)
+    assert response.status_code == 200
+    gas = response.json()["metrics"]["gas"]
+    assert gas["dims"]["m"] == 5
+    assert gas["budget_value"] is None
+    assert gas["budget_pct"] is None
+
+    data["rows"].append(None)
+    data["budgets"].extend(
+        ["invalid", {"unit_key": station, "period": "2020-11", "metric_key": "gas", "value": 10}]
+    )
+    response = await client.get(OVERVIEW, headers=admin, params=params)
+    assert response.status_code == 200
+    gas = response.json()["metrics"]["gas"]
+    assert (gas["dims"]["m"], gas["budget_value"], gas["budget_pct"]) == (5, 10, 50)
+
+
+async def test_mcp_board_uses_source_metrics_for_cards_and_drilldowns(env, monkeypatch) -> None:
+    client, server, auth = env
+    ids, facts = await _seed_tree(server, monkeypatch)
+    metric = "mcp_only"
+    facts[:] = [
+        (ids["st1"], "2020-11-10", metric, 10),
+        (ids["st1"], "2020-11-20", metric, 20),
+        (ids["st2"], "2020-11-15", metric, 5),
+        (ids["st3"], "2020-11-15", metric, 999),
+        (ids["st1"], "2020-11-20", "oil", 31),
+        (ids["st1"], "2020-11-20", "gas", 999),
+    ]
+    repo = server.services.repos.department_repo
+    for key, level in [("am", "area"), ("st1", "station"), ("st2", "station")]:
+        repo.set_data_level(ids[key], level)
+    catalog = {
+        metric: source.SourceMetric(
+            metric_key=metric,
+            name="Remote price",
+            unit="credits",
+            definition="Daily price",
+            aggregation="last",
+        ),
+        "oil": source.SourceMetric(
+            metric_key="oil",
+            name="Remote oil",
+            unit="gallons",
+            definition="Reported oil",
+            aggregation="sum",
+        ),
+    }
+    monkeypatch.setattr(source, "fetch_metric_catalog", AsyncMock(return_value=catalog))
+
+    def unexpected_catalog(*args, **kwargs):
+        raise AssertionError("MCP mode accessed the local metrics catalog")
+
+    monkeypatch.setattr(type(server.services.repos.amoeba_repo), "list_metrics", unexpected_catalog)
+    monkeypatch.setattr("octop.api.routers.amoeba._ensure_catalog", unexpected_catalog)
+    scope = {
+        "source": "mcp",
+        "dept": ids["am"],
+        "asof": "2020-11-20",
+        "range_start": "2020-11-10",
+        "dim": "range",
+    }
+    response = await client.get(
+        OVERVIEW,
+        headers=auth,
+        params={**scope, "include_comparison": True, "include_unit_values": True},
+    )
+    assert response.status_code == 200, response.text
+    overview = response.json()
+    assert overview["groups"] == []
+    assert "supported_metric_keys" not in overview
+    assert overview["latest_reported_date"] == "2020-11-20"
+    assert set(overview["metrics"]) == {metric, "oil"}
+    card = overview["metrics"][metric]
+    assert (card["name_zh"], card["unit"], card["note_zh"], card["dims"]["range"]) == (
+        "Remote price",
+        "credits",
+        "Daily price",
+        25,
+    )
+    trend = [
+        {"date": "2020-11-10", "value": 10},
+        {"date": "2020-11-15", "value": 5},
+        {"date": "2020-11-20", "value": 20},
+    ]
+    assert card["spark"] == trend
+    oil = overview["metrics"]["oil"]
+    assert (oil["name_en"], oil["unit"], oil["formula"], oil["dims"]["range"]) == (
+        "Remote oil",
+        "gallons",
+        "",
+        31,
+    )
+    assert {
+        row["department_id"]: row["values"][metric] for row in overview["comparison"]["rows"]
+    } == {
+        ids["st1"]: 20,
+        ids["st2"]: 5,
+    }
+    assert {int(unit): values[metric] for unit, values in overview["unit_values"].items()} == {
+        ids["st1"]: 20,
+        ids["st2"]: 5,
+    }
+    detail_response = await client.get(f"{METRICS}/{metric}", headers=auth, params=scope)
+    assert detail_response.status_code == 200, detail_response.text
+    detail = detail_response.json()
+    assert detail["metric"]["dims"]["range"] == 25
+    assert detail["trend"] == trend
+    assert [row["value"] for row in detail["ranking"]] == [20, 5]
+    assert (await client.get(f"{METRICS}/gas", headers=auth, params=scope)).status_code == 404
+    leaves = await client.get(
+        "/api/amoeba/leaves", headers=auth, params={**scope, "metric": metric}
+    )
+    assert leaves.status_code == 200, leaves.text
+    assert {row["department_id"]: row["value"] for row in leaves.json()["rows"]} == {
+        ids["st1"]: 20,
+        ids["st2"]: 5,
+    }
+
+
+async def test_business_board_merges_catalog_and_uses_reported_actuals_before_formulas(
+    env, monkeypatch
+) -> None:
+    client, server, auth = env
+    ids, facts = await _seed_tree(server, monkeypatch)
+    repo = server.services.repos.amoeba_repo
+    ensure_missing_metrics(repo)
+    assert repo.update_metric("rev", {"enabled": False})
+    assert repo.update_metric("gas", {"name_zh": "当地汽油销量"})
+    departments = server.services.repos.department_repo
+    for key, level in [("am", "area"), ("st1", "station"), ("st2", "station")]:
+        departments.set_data_level(ids[key], level)
+    facts[:] = [
+        (ids["st1"], "2020-11-19", "gas", 6),
+        (ids["st1"], "2020-11-19", "die", 4),
+        (ids["st1"], "2020-11-20", "gas", 11),
+        (ids["st1"], "2020-11-20", "die", 9),
+        (ids["st1"], "2020-11-20", "oil", 0),
+        (ids["st1"], "2020-11-20", "oilcust", 20),
+        (ids["st1"], "2020-11-20", "rev", 500),
+        (ids["st1"], "2020-11-19", "mcp_only", 11),
+        (ids["st1"], "2020-11-20", "mcp_only", 12),
+        (ids["st2"], "2020-11-20", "gas", 14),
+        (ids["st2"], "2020-11-20", "die", 6),
+        (ids["st3"], "2020-11-20", "oil", 999),
+        (ids["st3"], "2020-11-20", "mcp_only", 999),
+        (ids["st1"], "2020-11-21", "dis_die", 50),  # absent from the source catalog
+    ]
+    catalog = {
+        key: source.SourceMetric(
+            metric_key=key,
+            name=f"Remote {key}",
+            unit="units",
+            definition="",
+            aggregation="last" if key == "mcp_only" else "sum",
+        )
+        for key in ("gas", "die", "oil", "oilcust", "noncust", "mcp_only", "rev", "d2g")
+    }
+    fetch_catalog = AsyncMock(return_value=catalog)
+    monkeypatch.setattr(source, "fetch_metric_catalog", fetch_catalog)
+    fetch_data = AsyncMock(wraps=source.fetch_board_data)
+    monkeypatch.setattr(source, "fetch_board_data", fetch_data)
+    params = {"dept": ids["am"], "asof": "2020-11-21", "range_start": "2020-11-19", "dim": "range"}
+    response = await client.get(
+        OVERVIEW,
+        headers=auth,
+        params={**params, "source": "business", "include_comparison": 1, "include_unit_values": 1},
+    )
+    assert response.status_code == 200, response.text
+    overview = response.json()
+    assert overview["latest_reported_date"] == "2020-11-20"
+    assert set(overview["supported_metric_keys"]) == (set(catalog) - {"rev"}) | {
+        "conv",
+        "dis2",
+        "oilPay",
+    }
+    assert set(fetch_data.call_args.kwargs["metric_keys"]) == set(catalog) - {"rev"}
+    assert overview["groups"][0] == {
+        "category": "core",
+        "metric_keys": ["oil", "ng", "kwh", "profit", "dis"],
+    }
+    grouped = {key for group in overview["groups"] for key in group["metric_keys"]}
+    assert grouped.isdisjoint({"rev", "oilcust", "mcp_only"})
+    cards = overview["metrics"]
+    assert "rev" not in cards
+    assert cards["gas"]["name_zh"] == "当地汽油销量"
+    assert cards["oil"]["formula"] == "gas+die"
+    assert cards["oil"]["dims"] == {"range": 0, "d": None, "m": 0, "y": 0}
+    assert cards["oil"]["spark"] == [
+        {"date": "2020-11-19", "value": 10},
+        {"date": "2020-11-20", "value": 0},
+    ]
+    assert cards["oilcust"]["dims"]["range"] == 20
+    assert cards["mcp_only"]["name_zh"] == "Remote mcp_only"
+    assert cards["mcp_only"]["dims"]["range"] == 12
+    assert cards["conv"]["dims"]["range"] is None
+    assert cards["noncust"]["dims"]["range"] is None
+    assert cards["ng"]["dims"]["range"] is None
+    assert {r["department_id"]: r["values"]["oil"] for r in overview["comparison"]["rows"]} == {
+        ids["st1"]: 0,
+        ids["st2"]: 20,
+    }
+    assert overview["unit_values"][str(ids["st1"])]["oilcust"] == 20
+
+    business_params = {**params, "source": "business"}
+    for key, expected in {
+        "oil": [20, 0],
+        "oilcust": [20],
+        "mcp_only": [12],
+        "oilPay": [72, 0],
+    }.items():
+        detail = await client.get(f"{METRICS}/{key}", headers=auth, params=business_params)
+        assert detail.status_code == 200, detail.text
+        assert [row["value"] for row in detail.json()["ranking"]] == expected
+        if key == "oil":
+            assert detail.json()["metric"]["dims"] == cards[key]["dims"]
+            assert detail.json()["trend"] == cards[key]["spark"]
+        leaves = await client.get(
+            "/api/amoeba/leaves", headers=auth, params={**business_params, "metric": key}
+        )
+        assert leaves.status_code == 200, leaves.text
+        assert [row["value"] for row in leaves.json()["rows"]] == expected
+
+    assert (
+        await client.get(f"{METRICS}/rev", headers=auth, params=business_params)
+    ).status_code == 404
+    leaves = await client.get(
+        "/api/amoeba/leaves", headers=auth, params={**business_params, "metric": "rev"}
+    )
+    assert leaves.status_code == 404
+    default = await client.get(OVERVIEW, headers=auth, params=params)
+    assert default.status_code == 200, default.text
+    default_overview = default.json()
+    assert "supported_metric_keys" not in default_overview
+    assert "mcp_only" not in default_overview["metrics"]
+    assert "oilcust" not in default_overview["metrics"]
+    assert default_overview["metrics"]["oil"]["dims"]["range"] == 50
+
+    fetch_catalog.return_value = {key: catalog[key] for key in ("gas", "die")}
+    facts.clear()
+    unreported = await client.get(
+        OVERVIEW, headers=auth, params={"dept": ids["am"], "source": "business"}
+    )
+    assert unreported.status_code == 200, unreported.text
+    assert unreported.json()["asof"] is None
+    assert set(unreported.json()["supported_metric_keys"]) == {"gas", "die", "oil", "oilPay"}
+
+    fetch_catalog.return_value = {}
+    fetch_data.reset_mock()
+    empty_catalog = await client.get(OVERVIEW, headers=auth, params=business_params)
+    assert empty_catalog.status_code == 200, empty_catalog.text
+    assert empty_catalog.json()["supported_metric_keys"] == []
+    assert empty_catalog.json()["metrics"]["oil"]["dims"]["range"] is None
+    fetch_data.assert_not_awaited()
+
+
+async def test_mcp_board_reports_unavailable_source_catalog_and_actuals(env, monkeypatch) -> None:
+    client, server, auth = env
+    params = {"source": "mcp", "asof": "2020-11-20"}
+    unavailable = await client.get(OVERVIEW, headers=auth, params=params)
+    assert unavailable.status_code == 400, unavailable.text
+    assert unavailable.json()["error"]["code"] == "AMOEBA_SOURCE_NOT_CONFIGURED"
+    ids, _ = await _seed_tree(server, monkeypatch)
+    params["dept"] = str(ids["am"])
+    catalog = AsyncMock(return_value=None)
+    monkeypatch.setattr(source, "fetch_metric_catalog", catalog)
+    for path in [OVERVIEW, f"{METRICS}/oil", "/api/amoeba/leaves"]:
+        missing = await client.get(path, headers=auth, params=params)
+        assert missing.status_code == 502, missing.text
+        assert missing.json()["error"]["details"] == {"reason": "metric_catalog_unavailable"}
+    catalog.return_value = {
+        "oil": source.SourceMetric(
+            metric_key="oil",
+            name="Remote oil",
+            unit="liters",
+            definition="",
+            aggregation="sum",
+        ),
+    }
+    monkeypatch.setattr(
+        source,
+        "fetch_board_data",
+        AsyncMock(side_effect=OctopError.localized(ErrorCode.AMOEBA_SYNC_FAILED)),
+    )
+    for path in [OVERVIEW, f"{METRICS}/oil", "/api/amoeba/leaves"]:
+        disconnected = await client.get(path, headers=auth, params=params)
+        assert disconnected.status_code == 502, disconnected.text
+        assert disconnected.json()["error"]["code"] == "AMOEBA_SYNC_FAILED"
+
+
 async def test_custom_period_includes_endpoints_and_matches_detail_and_peer_ranking(
     env, monkeypatch
 ) -> None:
@@ -615,6 +917,7 @@ async def test_employee_pay_ranking_uses_visible_stations_and_reporting_month(
 
         return [
             record(s1, "A", 90),
+            None,
             record(s2, "A", 20),
             record(other, "outside", 9999),
             record(s2, "previous", 500, "2026-10"),
@@ -735,6 +1038,27 @@ async def test_amoeba_data_scope_from_department_binding(env, monkeypatch) -> No
     assert empty.json()["metrics"] == {}
     assert empty.json().get("latest_reported_date") is None
 
+    fetch_catalog = AsyncMock(
+        return_value={
+            key: source.SourceMetric(
+                metric_key=key, name=key, unit="t", definition="", aggregation="sum"
+            )
+            for key in ("gas", "die")
+        }
+    )
+    monkeypatch.setattr(source, "fetch_metric_catalog", fetch_catalog)
+    business = {"source": "business"}
+    empty_business = await client.get(OVERVIEW, headers=member_auth, params=business)
+    assert empty_business.status_code == 200, empty_business.text
+    assert empty_business.json()["supported_metric_keys"] == []
+    assert (
+        await client.get(f"{METRICS}/oil", headers=member_auth, params=business)
+    ).status_code == 404
+    empty_leaves = await client.get("/api/amoeba/leaves", headers=member_auth, params=business)
+    assert empty_leaves.status_code == 200, empty_leaves.text
+    assert empty_leaves.json() == {"rows": []}
+    fetch_catalog.assert_not_awaited()
+
     # Bind to the first amoeba. The tree shows only marked nodes inside its subtree.
     put = await client.put(
         BINDINGS, headers=auth, json={"user_id": member_id, "department_ids": [ids["am"]]}
@@ -760,6 +1084,16 @@ async def test_amoeba_data_scope_from_department_binding(env, monkeypatch) -> No
     # Drilling outside the bound subtree is forbidden.
     forbidden = await client.get(OVERVIEW, headers=member_auth, params={"dept": ids["other"]})
     assert forbidden.status_code == 403
+
+    for path in (OVERVIEW, f"{METRICS}/oil", "/api/amoeba/leaves"):
+        forbidden = await client.get(
+            path, headers=member_auth, params={**business, "dept": ids["other"]}
+        )
+        assert forbidden.status_code == 403, forbidden.text
+    fetch_catalog.assert_not_awaited()
+    scoped_business = await client.get(OVERVIEW, headers=member_auth, params=business)
+    assert scoped_business.status_code == 200, scoped_business.text
+    assert scoped_business.json()["metrics"]["oil"]["dims"]["d"] == 200
 
     # Unknown department in bindings is rejected.
     bad = await client.put(

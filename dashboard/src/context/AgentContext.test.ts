@@ -82,6 +82,18 @@ describe("selectEnabledExperts", () => {
     expect(selectEnabledExperts(agents, null)).toEqual(agents);
   });
 
+  it("excludes board design experts from ordinary chat even with an active pin", () => {
+    const regular = agent("writer", "running");
+    const agents = [
+      agent("frame", "running", { template_name: "amoeba-frame-designer" }),
+      agent("tab", "running", { template_name: "amoeba-tab-designer" }),
+      regular,
+    ];
+    expect(selectEnabledExperts(agents, "tab", { pinActive: true })).toEqual([
+      regular,
+    ]);
+  });
+
   it("returns empty when nothing is running and there is no active pin", () => {
     const agents = [agent("A", "stopped"), agent("B", "failed")];
     expect(selectEnabledExperts(agents, null)).toEqual([]);

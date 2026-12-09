@@ -10,7 +10,7 @@ type Props = {
   open: boolean;
   title: string;
   onClose: () => void;
-  afterClose: () => void;
+  afterClose?: () => void;
 } & (
   | {
       kind: "list";

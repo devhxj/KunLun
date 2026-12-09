@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -15,6 +14,7 @@ from octop.api.deps import current_user, get_server
 from octop.api.routers.amoeba_design import DesignVersionResponse
 from octop.infra.agents.experts.amoeba_design import (
     DRAFT_PATH,
+    TAB_EXPERT_TARGET,
     design_expert_target,
     ensure_design_expert,
 )
@@ -28,7 +28,9 @@ router = APIRouter(prefix="/design")
 
 class DesignExpertResponse(BaseModel):
     agent_id: str = Field(description="Private expert agent for this user and design target")
-    metrics: dict[str, str] = Field(description="Selectable metric keys and localized names")
+    metrics: dict[str, str] = Field(
+        description="Legacy field. Experts read metrics from Amoeba MCP."
+    )
 
 
 class DesignExpertFileRequest(BaseModel):
@@ -63,13 +65,11 @@ async def open_expert(
     assert server.services is not None
     assert server.app_runtime is not None
     service = AmoebaDesign(server.services)
-    metrics = await asyncio.get_running_loop().run_in_executor(
-        None, service.selectable_metrics, target, user
-    )
+    await asyncio.to_thread(service.require_editor, target, user)
     row = await ensure_design_expert(
         server.app_runtime.agent_registry, server.expert_catalog, user, target
     )
-    return DesignExpertResponse(agent_id=row.agent_id, metrics=metrics)
+    return DesignExpertResponse(agent_id=row.agent_id, metrics={})
 
 
 def _draft_file(source: str) -> DesignExpertDraftFile:
@@ -100,13 +100,13 @@ async def submit_expert_file(
     target = design_expert_target(row) if row is not None and row.user_id == user.id else None
     if row is None or target is None:
         raise OctopError(ErrorCode.FORBIDDEN, "dashboard design expert is not owned by user")
+    if target not in {"frame", TAB_EXPERT_TARGET}:
+        raise OctopError(ErrorCode.FORBIDDEN, "legacy tab conversations are read-only")
     service = AmoebaDesign(server.services)
-    executor = asyncio.get_running_loop().run_in_executor
-    await executor(None, service.require_editor, target, user)
     match = DRAFT_PATH.fullmatch(body.path.replace("\\", "/"))
     if match is None:
         raise OctopError(ErrorCode.AMOEBA_DESIGN_INVALID, "invalid dashboard design draft path")
-    thread = await executor(None, server.services.repos.thread_repo.get, match[1])
+    thread = await asyncio.to_thread(server.services.repos.thread_repo.get, match[1])
     if (
         thread is None
         or thread.agent_id != row.agent_id
@@ -114,34 +114,37 @@ async def submit_expert_file(
         or thread.channel_type != "dashboard"
     ):
         raise OctopError(ErrorCode.NOT_FOUND, "dashboard design conversation not found")
+    if target == TAB_EXPERT_TARGET:
+        if body.draft_id is None:
+            raise OctopError(ErrorCode.AMOEBA_DESIGN_INVALID, "tab expert requires a bound draft")
+        bound = await asyncio.to_thread(
+            service.require_bound_expert_draft, thread.thread_id, user, expected_id=body.draft_id
+        )
+        target = bound.object_id
+    else:
+        await asyncio.to_thread(service.require_editor, target, user)
     workspace = await require_agent_workspace(body.agent_id, user=user, server=server)
     source = await workspace.aread_text(match[0].lstrip("/"))
     if source is None:
         raise OctopError(ErrorCode.NOT_FOUND, "dashboard design draft file not found")
     draft = _draft_file(source)
     if body.draft_id is not None and body.expected_config is not None:
-        version = await executor(
-            None,
-            partial(
-                service.update_draft,
-                target,
-                body.draft_id,
-                user,
-                base_version_id=draft.base_version_id,
-                config=draft.config,
-                expected_config=body.expected_config,
-            ),
-        )
-        return DesignVersionResponse.model_validate(version)
-    version = await executor(
-        None,
-        partial(
-            service.save_draft,
+        version = await service.update_draft(
             target,
+            body.draft_id,
             user,
-            name=draft.name,
             base_version_id=draft.base_version_id,
             config=draft.config,
-        ),
+            expected_config=body.expected_config,
+            expert=True,
+        )
+        return DesignVersionResponse.model_validate(version)
+    version = await service.save_draft(
+        target,
+        user,
+        name=draft.name,
+        base_version_id=draft.base_version_id,
+        config=draft.config,
+        expert=True,
     )
     return DesignVersionResponse.model_validate(version)

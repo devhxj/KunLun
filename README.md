@@ -45,9 +45,9 @@ Chat through the Web Dashboard, Feishu, DingTalk, QQ, WeChat, Telegram, Discord,
 
 ## 最新更新
 
-### 2026-12-04
+### 2026-12-09
 
-湖北销售三级看板 V3 支持逐页签授权、对话编辑草稿和独立发布。管理员可拖动页签排序，并按账户、角色或机构设置查看与编辑权限。[完整更新记录](docs/releases/release-notes.md)
+湖北销售三级看板沿用原有业务页签的顺序和权限，启用 V10 框架。管理员可修改页签名称和图标，编辑者可与看板设计专家对话，将章节标题加入顶部导航。[完整更新记录](docs/releases/release-notes.md)
 
 ## ✨ Highlights
 

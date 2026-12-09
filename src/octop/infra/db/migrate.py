@@ -2742,7 +2742,7 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
             else:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
-    if version in (32, 33, 40, 41):
+    if version in (32, 33, 40, 41, 42, 43, 44):
         with db.transaction() as conn:
             if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
                 return
@@ -2755,6 +2755,15 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
                     raise ValueError("department IDs cannot be offset within the integer range")
             if version == 41:
                 _apply_amoeba_design_access(conn, db.dialect, sql)
+            elif version in (43, 44):
+                columns = {
+                    table: {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                    for table in ("amoeba_design_objects", "amoeba_design_versions")
+                }
+                for statement in _split_sql_statements(sql):
+                    parts = statement.split()
+                    if parts[:2] != ["ALTER", "TABLE"] or parts[5] not in columns[parts[2]]:
+                        conn.execute(statement)
             else:
                 for statement in _split_sql_statements(sql):
                     conn.execute(statement)
@@ -3019,7 +3028,7 @@ def run_migrations(db: DatabasePool) -> None:
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
-                if version in (32, 33, 35, 40, 41):
+                if version in (32, 33, 35, 40, 41, 42, 43, 44):
                     conn.execute("LOCK TABLE _schema_version IN EXCLUSIVE MODE")
                     if conn.execute("SELECT version FROM _schema_version").fetchone()[0] >= version:
                         continue

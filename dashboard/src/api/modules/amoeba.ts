@@ -2,6 +2,7 @@ import { request, requestBlob, requestUpload } from "../request";
 import type { ResourceVisibilityMode } from "./userGroups";
 
 export type AmoebaDim = "d" | "m" | "y" | "range";
+export type AmoebaMetricSource = "mcp" | "business";
 
 export interface AmoebaDepartmentNode {
   department_id: number;
@@ -43,6 +44,7 @@ export interface AmoebaMetricCard {
 }
 
 export interface AmoebaOverview {
+  supported_metric_keys?: string[];
   latest_reported_date?: string | null;
   unit_values?: Record<number, Partial<Record<string, number>>>;
   asof: string | null;
@@ -227,6 +229,7 @@ export const amoebaApi = {
     }> | null>(`${path}/employee-ranking${qs({ dept, period })}`),
   hierarchy: () => request<AmoebaBusinessUnit[]>(`${path}/hierarchy`),
   overview: (opts: {
+    source?: AmoebaMetricSource;
     dept?: number | null;
     dim: AmoebaDim;
     asof?: string;
@@ -236,6 +239,7 @@ export const amoebaApi = {
   }) =>
     request<AmoebaOverview>(
       `${path}/overview${qs({
+        source: opts.source,
         dept: opts.dept,
         dim: opts.dim,
         asof: opts.asof,
@@ -247,6 +251,7 @@ export const amoebaApi = {
   metricDetail: (
     metricKey: string,
     opts: {
+      source?: AmoebaMetricSource;
       dept?: number | null;
       dim: AmoebaDim;
       asof?: string;
@@ -255,6 +260,7 @@ export const amoebaApi = {
   ) =>
     request<AmoebaMetricDetail>(
       `${path}/metrics/${encodeURIComponent(metricKey)}${qs({
+        source: opts.source,
         dept: opts.dept,
         dim: opts.dim,
         asof: opts.asof,
@@ -276,6 +282,7 @@ export const amoebaApi = {
       })}`,
     ),
   leaves: (opts: {
+    source?: AmoebaMetricSource;
     metric: string;
     dept?: number | null;
     dim: AmoebaDim;
@@ -284,6 +291,7 @@ export const amoebaApi = {
   }) =>
     request<{ rows: AmoebaLeafRow[] }>(
       `${path}/leaves${qs({
+        source: opts.source,
         metric: opts.metric,
         dept: opts.dept,
         dim: opts.dim,

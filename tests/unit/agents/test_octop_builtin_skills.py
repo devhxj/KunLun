@@ -109,35 +109,46 @@ async def test_sync_uses_system_files_path(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("system_files_path", ["", ".octop"])
-async def test_amoeba_sdk_materials_follow_maintenance_binding(
+async def test_sync_removes_retired_amoeba_board_skill(
     tmp_path: Path, system_files_path: str
 ) -> None:
     agent = FakeHarnessAgent(
         workspace_dir=tmp_path, virtual_mode=False, system_files_path=system_files_path
     )
     skill_dir = tmp_path / system_files_path / "_builtin_skills" / "amoeba-board-sdk"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("Obsolete board skill", encoding="utf-8")
     assert await sync_octop_builtin_skills(agent.workspace) == ["office-documents", "skill-manager"]
     assert not skill_dir.exists()
 
-    assert await sync_octop_builtin_skills(agent.workspace, amoeba_board_maintenance=True) == [
-        "amoeba-board-sdk",
-        "office-documents",
-        "skill-manager",
-    ]
-    manifest = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
-    assert skill_dir.as_posix() in manifest.replace("\\", "/")
-    root = Path(__file__).resolve().parents[3]
-    for name, source in {
-        "amoeba-board-sdk.md": root / "docs/amoeba-board-sdk.md",
-        "amoeba-board-sdk.d.ts": root / "docs/amoeba-board-sdk.d.ts",
-        "amoeba-board-template.tsx": root / "docs/amoeba-board-template.tsx",
-        "amoeba-board-v1.tsx": root / "dashboard/src/pages/Amoeba/index.tsx",
-    }.items():
-        assert name in manifest
-        assert (skill_dir / name).read_bytes() == source.read_bytes()
 
-    assert await sync_octop_builtin_skills(agent.workspace) == ["office-documents", "skill-manager"]
-    assert not skill_dir.exists()
+@pytest.mark.asyncio
+async def test_sync_seeds_each_design_skill_only_for_its_role(tmp_path: Path) -> None:
+    agent = FakeHarnessAgent(workspace_dir=tmp_path, virtual_mode=False, system_files_path=".octop")
+    root = "_builtin_skills/amoeba-tab-design"
+    skill_path = f"{root}/SKILL.md"
+    reference_path = f"{root}/references/complex-demo.md"
+    frame_path = "_builtin_skills/amoeba-frame-design/SKILL.md"
+    frame_skills = await sync_octop_builtin_skills(
+        agent.workspace, expert_template="amoeba-frame-designer"
+    )
+    assert "amoeba-frame-design" in frame_skills
+    assert "amoeba-tab-design" not in frame_skills
+    assert "amoeba-frame-reviewer" in (await agent.workspace.aread_text(frame_path) or "")
+    assert not await agent.workspace.aexists(skill_path)
+    assert "amoeba-tab-design" in await sync_octop_builtin_skills(
+        agent.workspace, expert_template="amoeba-tab-designer"
+    )
+    assert not await agent.workspace.aexists(frame_path)
+    bundled = resources.files(_PACKAGE).joinpath("amoeba-tab-design")
+    assert await agent.workspace.aread_text(skill_path) == bundled.joinpath("SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert await agent.workspace.aread_text(reference_path) == bundled.joinpath(
+        "references", "complex-demo.md"
+    ).read_text(encoding="utf-8")
+    assert "amoeba-tab-design" not in await sync_octop_builtin_skills(agent.workspace)
+    assert not await agent.workspace.aexists(reference_path)
 
 
 def test_manager_script_compiles() -> None:

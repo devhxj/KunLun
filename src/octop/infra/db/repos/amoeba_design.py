@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal, cast
 
 from octop.infra.db.pool import DatabasePool
@@ -14,17 +14,24 @@ from octop.infra.db.repos.users import UserRow
 from octop.infra.utils.ulid import new_ulid
 
 _OBJECT_COLUMNS = (
-    "object.object_id, object.name, object.position, object.enabled, object.view_scope, "
-    "pointer.version_id AS published_version_id"
+    "object.object_id, object.name, object.icon, object.position, object.enabled, object.view_scope, "
+    "pointer.version_id AS published_version_id, object.publication_generation"
 )
 _OBJECT_FROM = """
 FROM amoeba_design_objects object
 LEFT JOIN amoeba_design_publications pointer ON pointer.object_id = object.object_id
 """
 _OBJECT_QUERY = f"SELECT {_OBJECT_COLUMNS} {_OBJECT_FROM}"
+_EMPTY_TAB = """
+object.object_id <> 'frame' AND object.publication_generation = 0
+AND pointer.version_id IS NULL
+AND NOT EXISTS (
+    SELECT 1 FROM amoeba_design_versions version WHERE version.object_id = object.object_id
+)
+"""
 _VERSION_COLUMNS = (
     "version_id, object_id, base_version_id, name AS version_name, config, "
-    "created_by, created_at, published"
+    "created_by, created_at, published, revision, base_generation, base_active_id"
 )
 type DesignAuthorization = Callable[[str, list[str], bool], bool]
 type GrantAccess = Literal["view", "edit"]
@@ -39,10 +46,16 @@ class DesignNotFound(Exception):
 
 
 class DesignConflict(Exception):
-    pass
+    def __init__(self, subject: str, **details: Any) -> None:
+        super().__init__(subject)
+        self.details = details
 
 
 class DesignForbidden(Exception):
+    pass
+
+
+class DesignTabInUse(Exception):
     pass
 
 
@@ -54,6 +67,8 @@ class DesignObject:
     enabled: bool
     published_version_id: str | None
     view_scope: ViewScope = "all"
+    publication_generation: int = 0
+    icon: str | None = None
 
     @classmethod
     def from_row(cls, row: DbRow) -> DesignObject:
@@ -64,6 +79,8 @@ class DesignObject:
             bool(row["enabled"]),
             row["published_version_id"],
             row["view_scope"],
+            int(row["publication_generation"]),
+            row["icon"],
         )
 
 
@@ -77,6 +94,9 @@ class DesignVersion:
     created_by: int | None
     created_at: int
     published: bool
+    revision: int = 0
+    base_generation: int | None = None
+    base_active_id: str | None = None
 
     @classmethod
     def from_row(cls, row: DbRow) -> DesignVersion:
@@ -89,6 +109,9 @@ class DesignVersion:
             row["created_by"],
             row["created_at"],
             bool(row["published"]),
+            int(row["revision"]),
+            row["base_generation"],
+            row["base_active_id"],
         )
 
 
@@ -175,12 +198,18 @@ class AmoebaDesignRepo:
             rows = conn.execute(_OBJECT_QUERY + " ORDER BY object.position, object.object_id")
             return [DesignObject.from_row(row) for row in rows]
 
+    def empty_tab_ids(self) -> set[str]:
+        with self._db.connect() as conn:
+            rows = conn.execute(f"SELECT object.object_id {_OBJECT_FROM} WHERE {_EMPTY_TAB}")
+            return {row["object_id"] for row in rows}
+
     def list_published(self) -> list[tuple[DesignObject, DesignVersion | None]]:
         order = " ORDER BY object.position, object.object_id"
         with self._db.connect() as conn:
             rows = conn.execute(
                 f"SELECT {_OBJECT_COLUMNS}, v.version_id, v.base_version_id, v.name AS version_name, "
-                f"v.config, v.created_by, v.created_at, v.published {_OBJECT_FROM} "
+                f"v.config, v.created_by, v.created_at, v.published, v.revision, "
+                f"v.base_generation, v.base_active_id {_OBJECT_FROM} "
                 "LEFT JOIN amoeba_design_versions v ON v.version_id = pointer.version_id" + order
             )
             return [
@@ -248,6 +277,26 @@ class AmoebaDesignRepo:
                 raise DesignConflict(version_id)
 
     @staticmethod
+    def _thread_draft_id(conn: Any, thread_id: str) -> str | None:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = ?",
+            (f"amoeba.design_expert_thread.{thread_id}",),
+        ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def expert_thread_draft_id(self, thread_id: str) -> str | None:
+        with self._db.connect() as conn:
+            return self._thread_draft_id(conn, thread_id)
+
+    def version_target(self, version_id: str) -> str | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT object_id FROM amoeba_design_versions WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+        return str(row["object_id"]) if row is not None else None
+
+    @staticmethod
     def _list_versions(
         conn: Any, object_id: str, user_id: int | None = None
     ) -> list[DesignVersion]:
@@ -269,11 +318,11 @@ class AmoebaDesignRepo:
         *,
         grant_user_id: int | None = None,
         authorize: DesignAuthorization | None = None,
-    ) -> tuple[list[DesignVersion], str | None]:
+    ) -> tuple[list[DesignVersion], DesignObject]:
         with self._db.transaction() as conn:
             subject = self._require_locked_object(conn, object_id)
             self._require_grant(conn, object_id, grant_user_id, authorize)
-            return self._list_versions(conn, object_id, grant_user_id), subject.published_version_id
+            return self._list_versions(conn, object_id, grant_user_id), subject
 
     def save_draft(
         self,
@@ -286,6 +335,7 @@ class AmoebaDesignRepo:
         actor: str,
         grant_user_id: int | None = None,
         authorize: DesignAuthorization | None = None,
+        expected_generation: int | None = None,
     ) -> DesignVersion:
         with self._db.transaction() as conn:
             subject = self._require_locked_object(conn, object_id)
@@ -295,12 +345,17 @@ class AmoebaDesignRepo:
                 and self._get_version(conn, object_id, base_version_id, grant_user_id) is None
             ):
                 raise DesignNotFound(base_version_id)
-            if base_version_id != subject.published_version_id:
+            if (
+                expected_generation is not None
+                and expected_generation != subject.publication_generation
+            ):
+                raise DesignConflict(object_id, current_generation=subject.publication_generation)
+            if expected_generation is None and base_version_id != subject.published_version_id:
                 raise DesignConflict(object_id)
             row = conn.execute(
                 "INSERT INTO amoeba_design_versions "
-                "(version_id, object_id, base_version_id, name, config, created_by, created_at) "
-                f"VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING {_VERSION_COLUMNS}",
+                "(version_id, object_id, base_version_id, name, config, created_by, created_at, base_generation, base_active_id) "
+                f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING {_VERSION_COLUMNS}",
                 (
                     new_ulid(),
                     object_id,
@@ -309,6 +364,8 @@ class AmoebaDesignRepo:
                     json.dumps(config, ensure_ascii=False),
                     created_by,
                     now_ts(),
+                    subject.publication_generation,
+                    subject.published_version_id,
                 ),
             ).fetchone()
             version = DesignVersion.from_row(row)
@@ -330,7 +387,7 @@ class AmoebaDesignRepo:
         base_version_id: str | None,
         config: dict[str, Any],
         expected_config: dict[str, Any],
-        config_defaults: dict[str, str],
+        config_defaults: dict[str, Any],
         actor: str,
         grant_user_id: int,
         authorize: DesignAuthorization,
@@ -342,16 +399,35 @@ class AmoebaDesignRepo:
             if version is None:
                 raise DesignNotFound(version_id)
             if (
+                version.config.get("schemaVersion") is not None
+                or config.get("schemaVersion") is not None
+            ):
+                raise DesignConflict(
+                    version_id,
+                    reason="structured_edits_required",
+                    current_revision=version.revision,
+                )
+            if (
                 version.published
                 or version.base_version_id != base_version_id
-                or subject.published_version_id != base_version_id
+                or (
+                    version.base_generation is None
+                    and subject.published_version_id != base_version_id
+                )
+                or (
+                    version.base_generation is not None
+                    and (
+                        subject.publication_generation != version.base_generation
+                        or subject.published_version_id != version.base_active_id
+                    )
+                )
                 or (config_defaults | version.config) != (config_defaults | expected_config)
             ):
                 raise DesignConflict(version_id)
             if version.config == config:
                 return version
             row = conn.execute(
-                "UPDATE amoeba_design_versions SET config = ? "
+                "UPDATE amoeba_design_versions SET config = ?, revision = revision + 1 "
                 f"WHERE object_id = ? AND version_id = ? AND published = 0 RETURNING {_VERSION_COLUMNS}",
                 (json.dumps(config, ensure_ascii=False), object_id, version_id),
             ).fetchone()
@@ -367,6 +443,195 @@ class AmoebaDesignRepo:
             )
             return DesignVersion.from_row(row)
 
+    @staticmethod
+    def _receipt(
+        conn: Any, key: tuple[int, str, str, str], request_hash: str
+    ) -> DesignVersion | None:
+        row = conn.execute(
+            "SELECT request_hash, result FROM amoeba_design_operation_receipts "
+            "WHERE user_id = ? AND object_id = ? AND version_id = ? AND operation_id = ?",
+            key,
+        ).fetchone()
+        if row is None:
+            return None
+        if row["request_hash"] != request_hash:
+            raise DesignConflict(key[2], reason="operation_id_reused")
+        saved = json.loads(row["result"])
+        return DesignVersion(**saved.get("version", saved))
+
+    @staticmethod
+    def _write_receipt(
+        conn: Any,
+        key: tuple[int, str, str, str],
+        request_hash: str,
+        result: DesignVersion,
+        *,
+        previous_config: dict[str, Any] | None = None,
+    ) -> None:
+        receipt: dict[str, Any] = {"version": asdict(result)}
+        if previous_config is not None:
+            receipt["previous_config"] = previous_config
+        conn.execute(
+            "INSERT INTO amoeba_design_operation_receipts "
+            "(user_id, object_id, version_id, operation_id, request_hash, result) VALUES (?, ?, ?, ?, ?, ?)",
+            (*key, request_hash, json.dumps(receipt, ensure_ascii=False)),
+        )
+
+    def operation_receipt(
+        self,
+        object_id: str,
+        version_id: str,
+        *,
+        user_id: int,
+        operation_id: str,
+        request_hash: str,
+        authorize: DesignAuthorization,
+        thread_id: str | None = None,
+    ) -> DesignVersion | None:
+        with self._db.transaction() as conn:
+            self._require_locked_object(conn, object_id)
+            self._require_grant(conn, object_id, user_id, authorize)
+            if thread_id is not None:
+                self._require_edit_thread(conn, thread_id, version_id, user_id)
+            return self._receipt(conn, (user_id, object_id, version_id, operation_id), request_hash)
+
+    def _require_edit_thread(
+        self, conn: Any, thread_id: str, version_id: str, user_id: int
+    ) -> None:
+        if self._thread_draft_id(conn, thread_id) != version_id:
+            raise DesignConflict(version_id, reason="conversation_binding_changed")
+        lock = " FOR SHARE" if self._db.dialect == "postgresql" else ""
+        thread = conn.execute(
+            "SELECT user_id, channel_type, conversation_mode FROM threads WHERE thread_id = ?"
+            + lock,
+            (thread_id,),
+        ).fetchone()
+        if (
+            thread is None
+            or thread["user_id"] != user_id
+            or thread["channel_type"] != "dashboard"
+            or thread["conversation_mode"] in ("ask", "plan")
+        ):
+            raise DesignForbidden(thread_id)
+
+    @staticmethod
+    def _replace_draft_config(
+        conn: Any, version: DesignVersion, config: dict[str, Any]
+    ) -> DesignVersion:
+        row = conn.execute(
+            "UPDATE amoeba_design_versions SET config = ?, revision = revision + 1 "
+            f"WHERE object_id = ? AND version_id = ? AND published = 0 RETURNING {_VERSION_COLUMNS}",
+            (json.dumps(config, ensure_ascii=False), version.object_id, version.id),
+        ).fetchone()
+        if row is None:
+            raise DesignConflict(version.id)
+        return DesignVersion.from_row(row)
+
+    def apply_edits(
+        self,
+        object_id: str,
+        version_id: str,
+        *,
+        config: dict[str, Any],
+        expected_revision: int,
+        operation_id: str,
+        request_hash: str,
+        actor: str,
+        user_id: int,
+        authorize: DesignAuthorization,
+        thread_id: str | None = None,
+    ) -> DesignVersion:
+        key = (user_id, object_id, version_id, operation_id)
+        with self._db.transaction() as conn:
+            self._require_locked_object(conn, object_id)
+            self._require_grant(conn, object_id, user_id, authorize)
+            if thread_id is not None:
+                self._require_edit_thread(conn, thread_id, version_id, user_id)
+            receipt = self._receipt(conn, key, request_hash)
+            if receipt is not None:
+                return receipt
+            version = self._get_version(conn, object_id, version_id, user_id)
+            if version is None:
+                raise DesignNotFound(version_id)
+            if version.published or version.revision != expected_revision:
+                raise DesignConflict(version_id, current_revision=version.revision)
+            previous = None
+            if config != version.config:
+                previous = version.config
+                version = self._replace_draft_config(conn, version, config)
+                self._audit(
+                    conn,
+                    actor,
+                    "apply_edits",
+                    object_id,
+                    version_id=version_id,
+                    revision=version.revision,
+                    operation_id=operation_id,
+                )
+            self._write_receipt(conn, key, request_hash, version, previous_config=previous)
+            return version
+
+    def undo_edit(
+        self,
+        object_id: str,
+        version_id: str,
+        *,
+        expected_revision: int,
+        operation_id: str,
+        edit_operation_id: str,
+        request_hash: str,
+        actor: str,
+        user_id: int,
+        authorize: DesignAuthorization,
+        thread_id: str | None = None,
+    ) -> DesignVersion:
+        key = (user_id, object_id, version_id, operation_id)
+        with self._db.transaction() as conn:
+            self._require_locked_object(conn, object_id)
+            self._require_grant(conn, object_id, user_id, authorize)
+            if thread_id is not None:
+                self._require_edit_thread(conn, thread_id, version_id, user_id)
+            replay = self._receipt(conn, key, request_hash)
+            if replay is not None:
+                return replay
+            version = self._get_version(conn, object_id, version_id, user_id)
+            if version is None:
+                raise DesignNotFound(version_id)
+            if version.published or version.revision != expected_revision:
+                raise DesignConflict(version_id, current_revision=version.revision)
+            row = conn.execute(
+                "SELECT result FROM amoeba_design_operation_receipts "
+                "WHERE user_id = ? AND object_id = ? AND version_id = ? AND operation_id = ?",
+                (user_id, object_id, version_id, edit_operation_id),
+            ).fetchone()
+            receipt = json.loads(row["result"]) if row is not None else {}
+            previous = receipt.get("previous_config")
+            if not isinstance(previous, dict):
+                raise DesignConflict(
+                    version_id,
+                    reason="edit_not_undoable",
+                    current_revision=version.revision,
+                )
+            if receipt["version"]["revision"] != version.revision:
+                raise DesignConflict(
+                    version_id,
+                    reason="edit_superseded",
+                    current_revision=version.revision,
+                )
+            version = self._replace_draft_config(conn, version, previous)
+            self._audit(
+                conn,
+                actor,
+                "undo_edit",
+                object_id,
+                version_id=version_id,
+                revision=version.revision,
+                operation_id=operation_id,
+                undone_operation_id=edit_operation_id,
+            )
+            self._write_receipt(conn, key, request_hash, version)
+            return version
+
     def publish(
         self,
         object_id: str,
@@ -375,30 +640,69 @@ class AmoebaDesignRepo:
         actor: str,
         expected_version_id: str | None,
         expected_config: dict[str, Any] | None = None,
-        config_defaults: dict[str, str] | None = None,
+        config_defaults: dict[str, Any] | None = None,
         rollback: bool = False,
         grant_user_id: int | None = None,
         authorize: DesignAuthorization | None = None,
+        expected_revision: int | None = None,
+        expected_generation: int | None = None,
+        operation_id: str | None = None,
+        request_hash: str = "",
     ) -> DesignVersion:
         with self._db.transaction() as conn:
             subject = self._require_locked_object(conn, object_id)
             self._require_grant(conn, object_id, grant_user_id, authorize)
+            key = (
+                (grant_user_id, object_id, version_id, operation_id)
+                if grant_user_id is not None and operation_id is not None
+                else None
+            )
+            if key is not None:
+                replay = self._receipt(conn, key, request_hash)
+                if replay is not None:
+                    return replay
             version = self._get_version(conn, object_id, version_id, grant_user_id)
             if version is None:
                 raise DesignNotFound(version_id)
             current_id = subject.published_version_id
-            if current_id != expected_version_id:
-                raise DesignConflict(object_id)
+            generation = subject.publication_generation
+            if (
+                current_id != expected_version_id
+                or (expected_generation is not None and expected_generation != generation)
+                or (expected_generation is None and (generation != 0 or version.revision != 0))
+            ):
+                raise DesignConflict(
+                    object_id, current_generation=generation, current_active_id=current_id
+                )
+            if (expected_revision is not None and expected_revision != version.revision) or (
+                not rollback and expected_generation is not None and expected_revision is None
+            ):
+                raise DesignConflict(version_id, current_revision=version.revision)
             defaults = config_defaults or {}
             if expected_config is not None and (defaults | version.config) != (
                 defaults | expected_config
             ):
                 raise DesignConflict(version_id)
             if current_id == version_id:
+                if key is not None:
+                    self._write_receipt(conn, key, request_hash, version)
                 return version
             if rollback and not version.published:
                 raise DesignConflict(version_id)
-            if not rollback and (version.published or version.base_version_id != current_id):
+            if not rollback and (
+                version.published
+                or (
+                    version.base_generation is not None
+                    and (
+                        version.base_generation != generation
+                        or version.base_active_id != current_id
+                    )
+                )
+                or (
+                    version.base_generation is None
+                    and (generation != 0 or version.base_version_id != current_id)
+                )
+            ):
                 raise DesignConflict(version_id)
             if current_id is None:
                 cursor = conn.execute(
@@ -414,6 +718,11 @@ class AmoebaDesignRepo:
                 )
             if cursor.rowcount != 1:
                 raise DesignConflict(object_id)
+            conn.execute(
+                "UPDATE amoeba_design_objects SET publication_generation = publication_generation + 1 "
+                "WHERE object_id = ?",
+                (object_id,),
+            )
             row = conn.execute(
                 "UPDATE amoeba_design_versions SET published = 1 "
                 f"WHERE version_id = ? RETURNING {_VERSION_COLUMNS}",
@@ -427,13 +736,17 @@ class AmoebaDesignRepo:
                 previous_version_id=current_id,
                 version_id=version_id,
             )
-            return DesignVersion.from_row(row)
+            result = DesignVersion.from_row(row)
+            if key is not None:
+                self._write_receipt(conn, key, request_hash, result)
+            return result
 
     def create_tab(
         self,
         object_id: str,
         *,
         name: str,
+        icon: str | None = None,
         actor: str,
         grant_user_id: int | None = None,
         authorize: DesignAuthorization | None = None,
@@ -442,25 +755,14 @@ class AmoebaDesignRepo:
             self._require_locked_object(conn, "frame")
             self._require_grant(conn, "frame", grant_user_id, authorize)
             row = conn.execute(
-                "INSERT INTO amoeba_design_objects (object_id, name, position, enabled) "
-                "SELECT ?, ?, COALESCE(MAX(position), -1) + 1, 0 FROM amoeba_design_objects "
+                "INSERT INTO amoeba_design_objects (object_id, name, icon, position, enabled) "
+                "SELECT ?, ?, ?, COALESCE(MAX(position), -1) + 1, 0 FROM amoeba_design_objects "
                 "WHERE object_id <> 'frame' ON CONFLICT (object_id) DO NOTHING "
                 "RETURNING object_id, name, position, enabled",
-                (object_id, name),
+                (object_id, name, icon),
             ).fetchone()
             if row is None:
                 raise DesignConflict(object_id)
-            version_id = new_ulid()
-            config = {"template": "custom", "heading": "", "metrics": [], "blocks": []}
-            conn.execute(
-                "INSERT INTO amoeba_design_versions (version_id, object_id, name, config, created_at, published) "
-                "VALUES (?, ?, ?, ?, ?, 1)",
-                (version_id, object_id, name, json.dumps(config), now_ts()),
-            )
-            conn.execute(
-                "INSERT INTO amoeba_design_publications (object_id, version_id) VALUES (?, ?)",
-                (object_id, version_id),
-            )
             self._audit(
                 conn,
                 actor,
@@ -470,7 +772,7 @@ class AmoebaDesignRepo:
                 position=row["position"],
                 enabled=False,
             )
-            return DesignObject(object_id, name, row["position"], False, version_id)
+            return DesignObject(object_id, name, row["position"], False, None, icon=icon)
 
     def update_tab(
         self,
@@ -478,6 +780,7 @@ class AmoebaDesignRepo:
         *,
         actor: str,
         name: str | None = None,
+        icon: str | None = None,
         position: int | None = None,
         enabled: bool | None = None,
         view_scope: ViewScope | None = None,
@@ -495,6 +798,7 @@ class AmoebaDesignRepo:
                 field: value
                 for field, value in (
                     ("name", name),
+                    ("icon", icon),
                     ("position", position),
                     ("enabled", enabled),
                     ("view_scope", view_scope),
@@ -522,6 +826,30 @@ class AmoebaDesignRepo:
                 changes=changes,
             )
             return cast(DesignObject, self._get_object(conn, object_id))
+
+    def delete_tab(
+        self,
+        object_id: str,
+        *,
+        actor: str,
+        grant_user_id: int,
+        authorize: DesignAuthorization,
+    ) -> None:
+        if object_id == "frame":
+            raise DesignNotFound(object_id)
+        with self._db.transaction() as conn:
+            self._require_locked_object(conn, "frame")
+            self._require_locked_object(conn, object_id)
+            self._require_grant(conn, object_id, grant_user_id, authorize)
+            row = conn.execute(
+                f"SELECT 1 {_OBJECT_FROM} WHERE object.object_id = ? AND {_EMPTY_TAB}",
+                (object_id,),
+            ).fetchone()
+            if row is None:
+                raise DesignTabInUse(object_id)
+            conn.execute("DELETE FROM amoeba_design_grants WHERE object_id = ?", (object_id,))
+            conn.execute("DELETE FROM amoeba_design_objects WHERE object_id = ?", (object_id,))
+            self._audit(conn, actor, "delete_tab", object_id)
 
     def reorder_tabs(
         self,

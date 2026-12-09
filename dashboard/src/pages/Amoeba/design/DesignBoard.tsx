@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Alert, Button, Spin } from "antd";
+import { Alert, Button, Modal, Space, Spin } from "antd";
 import { LayoutTemplate, List, Pencil } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
@@ -14,8 +14,10 @@ import {
   amoebaDesignApi,
   type DesignConfig,
   type DesignManifest,
+  type DesignVersion,
 } from "../../../api/modules/amoebaDesign";
 import { apiErrorMessage } from "../../../utils/apiError";
+import { ApiResponseError } from "../../../api/responseError";
 import BoardV3 from "../versions/BoardV3";
 import boardStyles from "../index.module.less";
 import { useBoardPanelResize } from "../useBoardPanelResize";
@@ -25,6 +27,7 @@ import styles from "./DesignBoard.module.less";
 const DesignEditor = lazy(() => import("./DesignEditor"));
 const TabManagement = lazy(() => import("./TabManagement"));
 const changeKey = "amoeba:design-changed";
+const accessLeaseMs = 60000;
 
 export default function DesignBoard() {
   const { t } = useTranslation();
@@ -34,12 +37,27 @@ export default function DesignBoard() {
   const [management, setManagement] = useState(false);
   const [staticId, setStaticId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const [checkingAccess, setCheckingAccess] = useState(false);
+  const [rendered, setRendered] = useState<{
+    versionId: string;
+    revision: number;
+  } | null>(null);
+  const [renderFailure, setRenderFailure] = useState<{
+    versionId: string;
+    revision: number;
+  } | null>(null);
+  const leaseEnd = useRef(0);
+  const leaseTimer = useRef<ReturnType<typeof setTimeout>>();
   const [preview, setPreview] = useState<{
     target: string;
+    linkedId: string | null;
     config: DesignConfig;
+    version?: DesignVersion;
   } | null>(null);
   const pending = useRef<AbortController | null>(null);
   const target = params.get("design");
+  const linkedId = params.get("draft");
+  const choosingTab = !target && params.get("edit") === "tabs";
   const cancelRequest = useCallback(() => pending.current?.abort(), []);
   const refresh = useCallback(async () => {
     cancelRequest();
@@ -48,6 +66,14 @@ export default function DesignBoard() {
     try {
       const next = await amoebaDesignApi.manifest(controller.signal);
       if (!controller.signal.aborted) {
+        clearTimeout(leaseTimer.current);
+        leaseEnd.current = Date.now() + accessLeaseMs;
+        leaseTimer.current = setTimeout(() => {
+          setManifest(null);
+          setPreview(null);
+          setRendered(null);
+          setError(new Error(t("amoeba.designHost.accessExpired")));
+        }, accessLeaseMs);
         setPreview((draft) => {
           if (!draft) return null;
           const allowed =
@@ -59,32 +85,64 @@ export default function DesignBoard() {
           return allowed ? draft : null;
         });
         setManifest(next);
+        setCheckingAccess(false);
         setError(null);
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
         if (
-          reason instanceof Error &&
-          /^(?:Unauthorized|Request failed: (?:401|403)\b)/.test(reason.message)
+          (reason instanceof ApiResponseError &&
+            [401, 403].includes(reason.status)) ||
+          (reason instanceof Error &&
+            /^(?:Unauthorized|Request failed: (?:401|403)\b)/.test(
+              reason.message,
+            ))
         ) {
           setManifest(null);
           setPreview(null);
           setStaticId(null);
+          setRendered(null);
+          leaseEnd.current = 0;
         }
         setError(reason);
       }
     }
-  }, [cancelRequest]);
+  }, [cancelRequest, t]);
   useEffect(() => {
     void refresh();
     const onStorage = (event: StorageEvent) => {
       if (event.key === changeKey) void refresh();
     };
-    window.addEventListener("focus", refresh);
+    function resume() {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() >= leaseEnd.current) {
+        setManifest(null);
+        setPreview(null);
+      }
+      setCheckingAccess(true);
+      void refresh();
+    }
+    const renew = setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, accessLeaseMs / 2);
+    // Moving focus from the content iframe to the host toolbar also fires focus.
+    // Preserve the click while a current lease is valid. Visibility/pageshow
+    // separately conceal a restored browser page until its access is checked.
+    function focus() {
+      if (Date.now() >= leaseEnd.current) resume();
+      else void refresh();
+    }
+    window.addEventListener("focus", focus);
+    window.addEventListener("pageshow", resume);
+    document.addEventListener("visibilitychange", resume);
     window.addEventListener("storage", onStorage);
     return () => {
       cancelRequest();
-      window.removeEventListener("focus", refresh);
+      clearTimeout(leaseTimer.current);
+      clearInterval(renew);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("pageshow", resume);
+      document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("storage", onStorage);
     };
   }, [refresh, cancelRequest]);
@@ -98,6 +156,12 @@ export default function DesignBoard() {
     }
   }, [refresh]);
 
+  const recheckAccess = useCallback(() => {
+    setCheckingAccess(true);
+    setRendered(null);
+    void refresh();
+  }, [refresh]);
+
   const setDesignTarget = (id: string | null, draftId?: string) => {
     setPreview(null);
     setCollapsed(false);
@@ -105,6 +169,7 @@ export default function DesignBoard() {
     setManagement(false);
     setParams((previous) => {
       const next = new URLSearchParams(previous);
+      next.delete("edit");
       if (id) next.set("design", id);
       else next.delete("design");
       if (draftId) next.set("draft", draftId);
@@ -126,10 +191,31 @@ export default function DesignBoard() {
     });
   };
   const onPreview = useCallback(
-    (config: DesignConfig | null) => {
-      setPreview(config && target ? { target, config } : null);
+    (config: DesignConfig | null, version?: DesignVersion) => {
+      setPreview(
+        config && target ? { target, linkedId, config, version } : null,
+      );
     },
-    [target],
+    [target, linkedId],
+  );
+  const acknowledge = useCallback((versionId: string, revision: number) => {
+    setRenderFailure(null);
+    setRendered((current) =>
+      current?.versionId === versionId && current.revision === revision
+        ? current
+        : { versionId, revision },
+    );
+  }, []);
+  const handlePreviewPending = useCallback(() => {
+    setRendered(null);
+    setRenderFailure(null);
+  }, []);
+  const handleRenderFailure = useCallback(
+    (versionId: string, revision: number) => {
+      setRendered(null);
+      setRenderFailure({ versionId, revision });
+    },
+    [],
   );
   const selectStatic = useCallback(
     (id: string | null) => {
@@ -190,7 +276,9 @@ export default function DesignBoard() {
   if (!manifest) return loadError || <Spin className={styles.loading} />;
 
   const config =
-    editing && preview?.target === target ? preview?.config : undefined;
+    editing && preview?.target === target && preview.linkedId === linkedId
+      ? preview.config
+      : undefined;
   const tabs = manifest.tabs
     .filter((tab) => (tab.enabled && tab.can_view) || tab.id === editTab?.id)
     .map((tab) =>
@@ -198,9 +286,29 @@ export default function DesignBoard() {
         ? {
             ...tab,
             enabled: true,
+            versionId:
+              preview?.target === tab.id && config && preview.version
+                ? preview.version.id
+                : tab.active_version_id,
+            revision:
+              preview?.target === tab.id && config
+                ? preview.version?.revision ?? 0
+                : tab.active_revision ?? 0,
+            versionMode:
+              preview?.target === tab.id && config && preview.version
+                ? !preview.version.published
+                  ? ("draft" as const)
+                  : preview.version.id !== tab.active_version_id
+                  ? ("history" as const)
+                  : ("published" as const)
+                : ("published" as const),
             config: config && "template" in config ? config : tab.config,
           }
-        : tab,
+        : {
+            ...tab,
+            versionId: tab.active_version_id,
+            revision: tab.active_revision ?? 0,
+          },
     );
   const wanted = editTab?.id ?? params.get("tab");
   const current = tabs.find((tab) => tab.id === wanted) ?? tabs[0];
@@ -214,10 +322,12 @@ export default function DesignBoard() {
     editingFrame && manifest.can_manage_tabs ? (
       <Button
         icon={<List size={15} />}
+        title={t("amoeba.designHost.manage")}
+        aria-label={t("amoeba.designHost.manage")}
         aria-haspopup="dialog"
         onClick={() => setManagement(true)}
       >
-        {t("amoeba.designHost.manage")}
+        {t("amoeba.designEditor.short.manage")}
       </Button>
     ) : null;
   const actions = showActions && (
@@ -266,10 +376,20 @@ export default function DesignBoard() {
           }
         />
       )}
-      <div className={styles.workspace} ref={resize.workspace}>
+      <div
+        className={styles.workspace}
+        ref={resize.workspace}
+        style={checkingAccess ? { visibility: "hidden" } : undefined}
+      >
         <div className={`${boardStyles.page} ${styles.canvas}`}>
           <BoardV3
+            key={manifest.authorization_scope}
             design={{
+              onPreviewRendered: acknowledge,
+              onPreviewPending: handlePreviewPending,
+              onPreviewError: handleRenderFailure,
+              onAccessRevoked: recheckAccess,
+              editingTab: Boolean(editTab),
               frame:
                 editingFrame && config && "title" in config
                   ? config
@@ -332,6 +452,8 @@ export default function DesignBoard() {
                 }
                 name={editTab?.name ?? t("amoeba.designHost.frame")}
                 onPreview={onPreview}
+                rendered={rendered}
+                renderFailure={renderFailure}
                 onPublished={saved}
                 onClose={() => setDesignTarget(null)}
               />
@@ -348,6 +470,26 @@ export default function DesignBoard() {
             onDesign={setDesignTarget}
           />
         </Suspense>
+      )}
+      {choosingTab && (
+        <Modal
+          title={t("amoeba.designHost.chooseBoard")}
+          open
+          onCancel={() => setDesignTarget(null)}
+          footer={null}
+        >
+          {editableTabs.length ? (
+            <Space direction="vertical">
+              {editableTabs.map((tab) => (
+                <Button key={tab.id} onClick={() => setDesignTarget(tab.id)}>
+                  {tab.name}
+                </Button>
+              ))}
+            </Space>
+          ) : (
+            <Alert type="warning" message={t("amoeba.designHost.denied")} />
+          )}
+        </Modal>
       )}
     </div>
   );

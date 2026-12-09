@@ -200,6 +200,7 @@ export function withDemoFill(overview: AmoebaOverview): AmoebaOverview {
   const periods: AmoebaDim[] =
     overview.dim === "range" ? ["d", "m", "y", "range"] : ["d", "m", "y"];
   const metrics: Record<string, AmoebaMetricCard> = { ...overview.metrics };
+  const supported = new Set(overview.supported_metric_keys);
   function install(
     card: AmoebaMetricCard,
     dims: AmoebaMetricCard["dims"],
@@ -235,7 +236,7 @@ export function withDemoFill(overview: AmoebaOverview): AmoebaOverview {
   }
   for (const [key, shape] of Object.entries(SHAPES)) {
     const card = metrics[key];
-    if (!card || anyReported(card)) continue;
+    if (!card || supported.has(key) || anyReported(card)) continue;
     const dims = { ...card.dims };
     for (const period of periods) {
       const value = fillValue(shape, key, period, metrics, asof, days[period]);
@@ -252,7 +253,9 @@ export function withDemoFill(overview: AmoebaOverview): AmoebaOverview {
     card: overview.metrics[`dis${index + 1}`],
     weight,
   }));
-  const missing = offers.filter(({ card }) => card && !anyReported(card));
+  const missing = offers.filter(
+    ({ card }) => card && !supported.has(card.metric_key) && !anyReported(card),
+  );
   const allocated = missing.map((): AmoebaMetricCard["dims"] => ({}));
   for (const period of periods) {
     const total = metrics.dis?.dims[period];

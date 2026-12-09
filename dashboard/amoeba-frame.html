@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>经营看板</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        min-width: 0;
+      }
+      #root {
+        display: flow-root;
+      }
+      @media print {
+        html,
+        body,
+        #root {
+          height: auto !important;
+          overflow: visible !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script
+      type="module"
+      src="/src/pages/Amoeba/design/frame/entry.tsx"
+    ></script>
+  </body>
+</html>
